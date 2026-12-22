@@ -33,6 +33,10 @@
     "text": "NVMe drive not mounted.",
     "severity": 1
   },
+  "Offroad_NpilotCameraRom": {
+    "text": "Please update the ROM.",
+    "severity": 1
+  },
   "Offroad_NpilotRecordDropped": {
     "text": "Drive video dropped frames: recording fell behind.",
     "severity": 1

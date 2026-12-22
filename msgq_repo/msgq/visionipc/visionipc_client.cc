@@ -60,7 +60,11 @@ bool VisionIpcClient::connect(bool blocking){
     return false;
   }
 
-  assert(num_buffers >= 0);
+  // EOF before the descriptor set (e.g. the stream disappeared at restart).
+  if (num_buffers == 0) {
+    close(socket_fd);
+    return false;
+  }
   assert(r == sizeof(VisionBuf) * num_buffers);
 
   // Import buffers
@@ -94,14 +98,14 @@ VisionBuf * VisionIpcClient::recv(VisionIpcBufExtra * extra, const int timeout_m
   assert(r->getSize() == sizeof(VisionIpcPacket));
   VisionIpcPacket *packet = (VisionIpcPacket*)r->getData();
 
-  assert(packet->idx < num_buffers);
-  VisionBuf * buf = &buffers[packet->idx];
-
-  if (buf->server_id != packet->server_id){
+  // A new server may already be publishing from a larger buffer pool.
+  // Never interpret its indices using the previous connection's descriptors.
+  if (!connected || packet->idx >= static_cast<size_t>(num_buffers) || buffers[packet->idx].server_id != packet->server_id) {
     connected = false;
     delete r;
     return nullptr;
   }
+  VisionBuf * buf = &buffers[packet->idx];
 
   if (extra) {
     *extra = packet->extra;

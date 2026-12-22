@@ -55,6 +55,7 @@ NpilotStatusWidget::NpilotStatusWidget(QWidget *parent) : QFrame(parent) {
   // Onroad without a panda or car (hardwared NpilotOnroadTest) to check the
   // driving screen; the driving screen has the button that ends it.
   QPushButton *onroad_test = new QPushButton(tr("Onroad Test"));
+  onroad_test->setEnabled(QFileInfo::exists("/run/npilot-camera-40"));
   onroad_test->setStyleSheet(R"(
     QPushButton { font-size: 46px; font-weight: 600; padding: 24px 36px; border-radius: 22px;
                   color: #eef1f4; background-color: #2f353c; }
@@ -152,7 +153,7 @@ void NpilotStatusWidget::refresh() {
     return;
   }
   android_proc->start("sudo", {"-n", "chroot", "/proc/1/root", "/system/bin/sh", "-c",
-                               "getprop init.svc.npilot-camera; getprop init.svc.npilot-sensors; cmd wifi status"});
+                               "getprop init.svc.npilot-camera-40; getprop init.svc.npilot-sensors; cmd wifi status"});
 }
 
 void NpilotStatusWidget::updateState(const UIState &s) {
@@ -222,7 +223,11 @@ void NpilotStatusWidget::showAndroidStatus(const QString &out, bool ok) {
       setRow(row, Error, tr("Not running"), tr("The ROM service %1 is not running.").arg(name));
     }
   };
-  service(camera, lines[0].trimmed(), "npilot-camera");
+  if (QFileInfo::exists("/run/npilot-camera-40")) {
+    service(camera, lines[0].trimmed(), "npilot-camera-40");
+  } else {
+    setRow(camera, Error, tr("Please update the ROM."));
+  }
   service(imu, lines[1].trimmed(), "npilot-sensors");
 
   QString wifi = lines.mid(2).join('\n');

@@ -1381,6 +1381,10 @@ location set</source>
         <translation>실행 안 됨</translation>
     </message>
     <message>
+        <source>Please update the ROM.</source>
+        <translation>롬을 업데이트하세요.</translation>
+    </message>
+    <message>
         <source>The ROM service %1 is not running.</source>
         <translation>ROM 서비스 %1이(가) 실행되고 있지 않습니다.</translation>
     </message>
@@ -1407,6 +1411,10 @@ location set</source>
 </context>
 <context>
     <name>OffroadAlert</name>
+    <message>
+        <source>Please update the ROM.</source>
+        <translation>롬을 업데이트하세요.</translation>
+    </message>
     <message>
         <source>Device temperature too high. System cooling down before starting. Current internal component temperature: %1</source>
         <translation>장치 온도가 너무 높습니다. 시작하기 전에 시스템이 냉각됩니다. 현재 내부 구성 요소 온도: %1</translation>

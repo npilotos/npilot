@@ -1,3 +1,4 @@
+#include <memory>
 #include <thread>
 #include <chrono>
 
@@ -132,4 +133,34 @@ TEST_CASE("Test conflate"){
 
   recv_buf = client.recv(&extra_recv);
   REQUIRE(recv_buf == nullptr);
+}
+
+TEST_CASE("Wide camera reconnects from fill buffers to a larger pool") {
+  constexpr auto stream = VISION_STREAM_WIDE_ROAD;
+  VisionIpcBufExtra extra{};
+  auto server = std::make_unique<VisionIpcServer>("camerad");
+  server->create_buffers(stream, 4, 100, 100);
+  server->start_listener();
+  VisionIpcClient client("camerad", stream, false);
+  REQUIRE(client.connect());
+  zmq_sleep();
+  server->send(server->get_buffer(stream, 2), &extra, false);
+  REQUIRE(client.recv() != nullptr);
+
+  server.reset();
+  server = std::make_unique<VisionIpcServer>("camerad");
+  server->create_buffers(stream, 49, 100, 100);
+  server->start_listener();
+  zmq_sleep();
+  // The first poll after publisher replacement may just reset the queue.
+  for (int i = 0; i < 3 && client.is_connected(); ++i) {
+    server->send(server->get_buffer(stream, 44), &extra, false);
+    REQUIRE(client.recv() == nullptr);
+  }
+  REQUIRE_FALSE(client.is_connected());
+  REQUIRE(client.connect());
+  server->send(server->get_buffer(stream, 44), &extra, false);
+  auto buf = client.recv();
+  REQUIRE(buf != nullptr);
+  REQUIRE(buf->idx == 44);
 }

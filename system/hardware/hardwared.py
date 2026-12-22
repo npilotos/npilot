@@ -20,6 +20,7 @@ from openpilot.common.realtime import DT_HW
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.system.hardware import HARDWARE, TICI, AGNOS, PC, NPILOT
 from openpilot.system.loggerd.config import get_available_percent
+from openpilot.system.npilot.camera40 import rom_supports_camera40
 from openpilot.system.statsd import statlog
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring
@@ -174,6 +175,11 @@ def hardware_thread(end_event, hw_queue) -> None:
   }
   startup_conditions: dict[str, bool] = {}
   startup_conditions_prev: dict[str, bool] = {}
+  if NPILOT:
+    # The marker is fixed for this boot. Keep the update warning visible
+    # offroad instead of entering a session with no compatible camera.
+    startup_conditions["camera_protocol"] = rom_supports_camera40()
+    set_offroad_alert("Offroad_NpilotCameraRom", not startup_conditions["camera_protocol"])
 
   off_ts: float | None = None
   started_ts: float | None = None

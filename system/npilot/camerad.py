@@ -1,33 +1,15 @@
 #!/usr/bin/env python3
-"""nPilotOS camerad: road and wide road camera frames from the Android camera bridges into VisionIPC.
+"""nPilotOS 4/0 dual camera client. Both sensors belong to one session.
 
-The ROM's npilot-camera daemons (bionic, NDK Camera2) own the S20 rear cameras:
-the main camera on @npilot-camera and the ultra-wide on @npilot-camera-wide.
-This process connects to their abstract sockets; each bridge answers with the
-camera's own buffers (dmabuf fds, NV12 with the gralloc stride and chroma
-offset), which become the VisionIPC buffers, so no frame is copied. Each main
-frame is published on VisionIPC "camerad" VISION_STREAM_ROAD and as
-roadCameraState. A published buffer goes back to its bridge (one byte, its
-index), and from there to the camera, only after BRIDGE_KEEP newer ones, so
-VisionIPC readers keep it about as long as camerad's round robin would. A bridge
-that reconnects brings a new buffer set: the VisionIPC server is then created
-again, and its clients reconnect to it.
-Protocol: device/phh/treble/npilotos/camera/npilot_camera.cpp.
-
-The two sensors are not synchronized in hardware, and modeld pairs road and
-wide frames by timestamp. Each main frame is therefore published together with
-the ultra-wide frame nearest in time (within half a frame period; the main
-frame waits up to PAIR_WAIT_S for it, and is published by PAIR_DEADLINE_NS after its start of exposure
-whatever came) on VISION_STREAM_WIDE_ROAD
-(wideRoadCameraState), both under the main frame's id and timestamps. An
-ultra-wide frame is reused until the next one arrives. Without a ROM wide bridge only the road stream
-exists and modeld uses the road frame for its wide input. If the wide bridge
-stops after the streams were created, the main frame fills the wide stream
-until it is back.
+The ROM checks the sensor modes before sending the two buffer pools. Publish
+the nearest available ultra-wide frame with the main frame's id and timestamps.
+Both streams use the bridge's dmabufs. Retire a buffer after BRIDGE_KEEP newer
+ones, so VisionIPC readers have time to finish. Reconnect both cameras and
+replace the VisionIPC server together on a failure of either stream.
+Protocol: device/phh/treble/npilotos/camera/npilot_camera_stream.h.
 """
 import collections
 import contextlib
-import fcntl
 import json
 import os
 import selectors
@@ -40,17 +22,9 @@ from msgq.visionipc import VisionIpcServer, VisionStreamType
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.transformations.camera import NPILOT_CAMERA_PATH, NPILOT_ROAD_FOCAL_SCALE
+from openpilot.system.npilot.camera40 import DUAL_SOCKET, FRAME, HEADER, MAGIC, MAX_BUFFERS, VERSION, rom_supports_camera40
 
-SOCKET = b'\0npilot-camera'
-WIDE_SOCKET = b'\0npilot-camera-wide'
-MAGIC, VERSION = 0x6e70636d, 4
-HEADER = struct.Struct('<IIIIIIIIIfI')      # magic version width height stride uv_offset size num_buffers max_held focal fps
-FRAME = struct.Struct('<IIQQqii')          # buffer frame_id timestamp_sof timestamp_eof exposure_ns sensitivity night (0-1000)
-MAX_BUFFERS = 64               # the most buffer fds a bridge sends
 BRIDGE_KEEP = 32               # published buffers kept from the camera; a bridge lends max_held at most
-FILL_BUFFERS = 4               # extra wide stream buffers for the main frame when the ultra-wide is missing
-DMA_BUF_IOCTL_SYNC = 0x40086200  # _IOW('b', 0, struct dma_buf_sync)
-DMA_BUF_SYNC_READ, DMA_BUF_SYNC_START, DMA_BUF_SYNC_END = 1, 0, 4
 WIDE_MAX_AGE_NS = 100_000_000  # an older ultra-wide frame is treated as missing
 PAIR_WINDOW_NS = 25_000_000    # half a frame period: no other ultra-wide frame is nearer
 PAIR_WAIT_S = 0.04             # longest wait for the main frame's ultra-wide frame
@@ -59,7 +33,7 @@ PAIR_WAIT_S = 0.04             # longest wait for the main frame's ultra-wide fr
 # frame went out with the next one). The pairing ultra-wide frame comes by about 69 ms after the main sof
 # (sof up to +25 ms, delivered 32-44 ms after its own sof); the next main frame about 97 ms.
 PAIR_DEADLINE_NS = 75_000_000
-WIDE_RETRY_S = 1.0
+RETRY_S = 1.0
 STALL_GAP_NS = 75_000_000      # a road publish gap this long (1.5 frames) logs the recent frame trace
 CLOCK_LOG_NS = 60_000_000_000  # how often the frame clock (BOOTTIME) to log clock (MONOTONIC) offset is logged
 
@@ -124,18 +98,38 @@ class Bridge:
     self.fds = []
 
 
-def connect(path: bytes, wait: bool) -> Bridge | None:
-  while True:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+def connect_dual() -> tuple[Bridge, Bridge] | None:
+  """Only this endpoint verifies mode 4/0 before sending both v4 headers."""
+  with contextlib.ExitStack() as cleanup:
+    main = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+    main.settimeout(15)
     try:
-      sock.connect(path)
-      return Bridge(sock)
+      main.connect(DUAL_SOCKET)
+      # Only accept the ROM service. It creates the wide socket for this connection.
+      _, uid, _ = struct.unpack('3i', main.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+      if uid != 0:
+        raise ConnectionError('unexpected camera service UID')
+      main.sendall(b'40')
+      token, fds, flags, _ = socket.recv_fds(main, 1, 1)
+      if token != b'W' or len(fds) != 1 or flags & socket.MSG_CTRUNC:
+        for fd in fds:
+          os.close(fd)
+        raise ConnectionError('dual camera handshake failed')
+      extra = cleanup.enter_context(socket.socket(fileno=fds[0]))
+      extra.settimeout(15)
+      road = Bridge(main)
+      cleanup.callback(road.close)
+      wide = Bridge(extra)
+      cleanup.callback(wide.close)
+      if road.layout != wide.layout or road.fps != wide.fps or road.fps != 20:
+        raise ConnectionError('incompatible dual camera streams')
+      main.settimeout(None)
+      extra.settimeout(None)
+      cleanup.pop_all()
+      return road, wide
     except (OSError, struct.error, AssertionError) as e:
-      sock.close()
-      if not wait:
-        cloudlog.warning(f'npilot camerad: {path[1:].decode()} unavailable: {e}')
-        return None
-      time.sleep(0.5)
+      cloudlog.warning(f'npilot camerad: mode 4/0 unavailable: {e}')
+      return None
 
 
 def write_focal_length(focal_length: float) -> None:
@@ -169,71 +163,41 @@ def camera_state(service: str, frame_id: int, sof: int, eof: int, exposure_ns: i
   return msg
 
 
-@contextlib.contextmanager
-def dmabuf_read(fd: int):
-  """CPU reads of a camera buffer: the camera writes it without the CPU cache."""
-  fcntl.ioctl(fd, DMA_BUF_IOCTL_SYNC, struct.pack('<Q', DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ))
-  try:
-    yield
-  finally:
-    fcntl.ioctl(fd, DMA_BUF_IOCTL_SYNC, struct.pack('<Q', DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ))
-
-
-def create_server(road: Bridge, wide: Bridge | None, has_wide_stream: bool) -> VisionIpcServer:
-  """A VisionIPC server on the bridges' camera buffers. The previous server must be gone first: this one
-  takes its name and endpoints."""
+def create_server(road: Bridge, wide: Bridge) -> VisionIpcServer:
   vipc = VisionIpcServer('camerad')
-  width, height, size, stride, uv_offset = road.layout
-  vipc.create_buffers_from_fds(VisionStreamType.VISION_STREAM_ROAD, road.dup_fds(), 0, width, height, size, stride, uv_offset)
-  if has_wide_stream:
-    # the wide bridge's buffers, then FILL_BUFFERS for the main frame while there is no ultra-wide frame
-    vipc.create_buffers_from_fds(VisionStreamType.VISION_STREAM_WIDE_ROAD, wide.dup_fds() if wide else [], FILL_BUFFERS,
-                                 width, height, size, stride, uv_offset)
+  for stream, bridge in ((VisionStreamType.VISION_STREAM_ROAD, road), (VisionStreamType.VISION_STREAM_WIDE_ROAD, wide)):
+    vipc.create_buffers_from_fds(stream, bridge.dup_fds(), 0, *bridge.layout)
   vipc.start_listener()
   return vipc
 
 
-def usable_wide(wide: Bridge | None, road: Bridge) -> Bridge | None:
-  # the main frame fills the wide stream when needed, and modeld warps both with one layout
-  if wide is not None and wide.layout != road.layout:
-    cloudlog.warning(f'npilot camerad: wide camera unusable: layout {wide.layout} differs from {road.layout}')
-    wide.close()
-    return None
-  return wide
-
-
 def main() -> None:
+  if not rom_supports_camera40():
+    cloudlog.error('npilot camerad: update the ROM for 4/0 camera support')
+    return
   set_core_affinity([6])  # like the comma camerad: core 6, no RT priority (controls run RT on 4-5)
   pm = messaging.PubMaster(['roadCameraState', 'wideRoadCameraState'])
-  vipc = None
   last_night = {'road': 0, 'wide': 0}  # the bridges' night, 0 day .. 1000, across reconnects
-  has_wide_stream = None  # decided with the first server and kept: modeld picks its inputs once
-
   while True:
-    road = connect(SOCKET, wait=True)
-    # the wide stream exists only if the ROM has the wide bridge when the first server is created
-    wide = connect(WIDE_SOCKET, wait=False) if has_wide_stream is not False else None
+    dual = connect_dual()
+    if dual is None:
+      time.sleep(RETRY_S)
+      continue
+    road, wide = dual
+    cloudlog.warning('npilot camerad: IMX555 4 / S5K2LA 0')
     sel = selectors.DefaultSelector()
     held = None  # latest ultra-wide frame (buffer, timestamp_sof), returned when a newer one arrives
-    wide_retry = time.monotonic() + WIDE_RETRY_S
-    filled, fill_idx = False, 0
     # stall diagnosis: recent (event, frame id or buffer, ms since sof on CLOCK_BOOTTIME like the bridge)
     trace: collections.deque = collections.deque(maxlen=12)
     last_pub, last_clock_log = 0, 0
     try:
       write_focal_length(road.focal_length * NPILOT_ROAD_FOCAL_SCALE)
-      if has_wide_stream is None:
-        has_wide_stream = wide is not None
-      wide = usable_wide(wide, road)
-      vipc = None  # a reconnected bridge brings new buffers
-      vipc = create_server(road, wide, has_wide_stream)
-      fill_base = len(wide.fds) if wide else 0
+      vipc = create_server(road, wide)
       cloudlog.warning(f'npilot camerad: {road.width}x{road.height} @ {road.fps} Hz, stride {road.stride}, ' +
                        f'focal {road.focal_length:.1f} (used {road.focal_length * NPILOT_ROAD_FOCAL_SCALE:.1f}), ' +
-                       f'{len(road.fds)} buffers, ' + ('with' if wide else 'no') + ' wide camera')
+                       f'{len(road.fds)} road and {len(wide.fds)} wide buffers')
       sel.register(road.sock, selectors.EVENT_READ, 'road')
-      if wide:
-        sel.register(wide.sock, selectors.EVENT_READ, 'wide')
+      sel.register(wide.sock, selectors.EVENT_READ, 'wide')
 
       def night_of(stream: str, exposure_ns: int, night: int) -> int:
         # only a frame with its exposure has a night (an older bridge leaves the field unset: any value), and a
@@ -243,7 +207,7 @@ def main() -> None:
         return last_night[stream]
 
       def publish(frame) -> None:
-        nonlocal filled, fill_idx, last_pub, last_clock_log
+        nonlocal last_pub, last_clock_log
         buf, frame_id, sof, eof, exposure_ns, sensitivity, night = frame
         night = night_of('road', exposure_ns, night)
         now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
@@ -255,25 +219,12 @@ def main() -> None:
         if last_pub and now - last_pub > STALL_GAP_NS:
           cloudlog.warning(f'npilot camerad: road publish gap {(now - last_pub) / 1e6:.0f} ms, trace {list(trace)}')
         last_pub = now
+        if held is None or abs(sof - held[1]) >= WIDE_MAX_AGE_NS:
+          raise ConnectionError('mode 4/0 lost wide frame')
         vipc.send_buffer(VisionStreamType.VISION_STREAM_ROAD, buf, frame_id, sof, eof)
-        if has_wide_stream:
-          wide_exposure = (exposure_ns, sensitivity, night)
-          if held is not None and abs(sof - held[1]) < WIDE_MAX_AGE_NS:
-            vipc.send_buffer(VisionStreamType.VISION_STREAM_WIDE_ROAD, held[0], frame_id, sof, eof)
-            wide_exposure = (held[2], held[3], night_of('wide', held[2], held[4]))
-            filled = False
-          else:
-            # keep modeld running on the main frame until an ultra-wide frame is available again
-            if not filled:
-              cloudlog.warning('npilot camerad: no ultra-wide frame, main frame on the wide stream')
-              filled = True
-            fill = fill_base + fill_idx
-            fill_idx = (fill_idx + 1) % FILL_BUFFERS
-            src = vipc.get_buffer(VisionStreamType.VISION_STREAM_ROAD, buf)
-            with dmabuf_read(src.fd):
-              vipc.get_buffer(VisionStreamType.VISION_STREAM_WIDE_ROAD, fill).data[:] = src.data
-            vipc.send_buffer(VisionStreamType.VISION_STREAM_WIDE_ROAD, fill, frame_id, sof, eof)
-          pm.send('wideRoadCameraState', camera_state('wideRoadCameraState', frame_id, sof, eof, *wide_exposure))
+        wide_buf, _, exp, iso, level = held
+        pm.send('wideRoadCameraState', camera_state('wideRoadCameraState', frame_id, sof, eof, exp, iso, night_of('wide', exp, level)))
+        vipc.send_buffer(VisionStreamType.VISION_STREAM_WIDE_ROAD, wide_buf, frame_id, sof, eof)
         road.retire(buf)
         pm.send('roadCameraState', camera_state('roadCameraState', frame_id, sof, eof, exposure_ns, sensitivity, night))
 
@@ -283,36 +234,24 @@ def main() -> None:
 
       pending, pending_deadline = None, 0.  # main frame waiting for its ultra-wide frame
       while True:
-        if has_wide_stream and wide is None and time.monotonic() > wide_retry:
-          wide = usable_wide(connect(WIDE_SOCKET, wait=False), road)
-          wide_retry = time.monotonic() + WIDE_RETRY_S
-          if wide:
-            # its buffers are new: the clients reconnect to a server with them
-            vipc = None
-            vipc = create_server(road, wide, has_wide_stream)
-            fill_base = len(wide.fds)
-            sel.register(wide.sock, selectors.EVENT_READ, 'wide')
-            cloudlog.warning('npilot camerad: wide camera back')
-        timeout = max(0., pending_deadline - time.monotonic()) if pending else WIDE_RETRY_S
+        timeout = max(0., pending_deadline - time.monotonic()) if pending else RETRY_S
         events = sel.select(timeout=timeout)
+        # An overdue road frame still needs the wide frame already in the
+        # socket. Process it before another road frame forces publication.
+        if pending and len(events) > 1:
+          events.sort(key=lambda event: event[0].data != 'wide')
         if pending and not events:
           trace.append(('wait_timeout', pending[1], round((time.monotonic() - pending_deadline) * 1e3, 1)))
-          publish(pending)  # no nearer ultra-wide frame in time: the held one or the main frame
+          publish(pending)
           pending = None
         for key, _ in events:
           if key.data == 'wide':
-            try:
-              buf, _, sof, _, w_exposure_ns, w_sensitivity, w_night = wide.recv_frame()
-              trace.append(('wide_recv', buf, round((time.clock_gettime_ns(time.CLOCK_BOOTTIME) - sof) / 1e6, 1)))
-              if held is not None:
-                wide.retire(held[0])
-              held = (buf, sof, w_exposure_ns, w_sensitivity, w_night)
-            except (ConnectionError, OSError) as e:
-              cloudlog.exception(f'npilot camerad: wide camera lost: {e}')
-              sel.unregister(wide.sock)
-              wide.close()
-              wide, held = None, None
-            if pending and (wide is None or paired(pending[2])):
+            buf, _, sof, _, w_exposure_ns, w_sensitivity, w_night = wide.recv_frame()
+            trace.append(('wide_recv', buf, round((time.clock_gettime_ns(time.CLOCK_BOOTTIME) - sof) / 1e6, 1)))
+            if held is not None:
+              wide.retire(held[0])
+            held = (buf, sof, w_exposure_ns, w_sensitivity, w_night)
+            if pending and (paired(pending[2]) or time.monotonic() >= pending_deadline):
               publish(pending)
               pending = None
             continue
@@ -322,23 +261,21 @@ def main() -> None:
           if pending:
             publish(pending)
           pending = (buf, frame_id, sof, eof, exposure_ns, sensitivity, night)
-          if not has_wide_stream or wide is None or paired(sof):
+          if paired(sof):
             publish(pending)
             pending = None
           else:
             wait = min(PAIR_WAIT_S, (sof + PAIR_DEADLINE_NS - time.clock_gettime_ns(time.CLOCK_BOOTTIME)) / 1e9)
-            if wait <= 0:
-              publish(pending)  # already late: with the held ultra-wide frame (or the main frame) now
-              pending = None
-            else:
-              pending_deadline = time.monotonic() + wait
+            # Finish the event batch and poll without blocking if already late.
+            pending_deadline = time.monotonic() + max(0., wait)
     except (ConnectionError, OSError, AssertionError) as e:
       cloudlog.exception(f'npilot camerad: {e}')
     finally:
       sel.close()
       road.close()
-      if wide:
-        wide.close()
+      wide.close()
+      vipc = None  # destroy the listener and its fds before connecting again
+    time.sleep(RETRY_S)
 
 
 if __name__ == '__main__':
