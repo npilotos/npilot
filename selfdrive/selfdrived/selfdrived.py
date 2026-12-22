@@ -133,6 +133,7 @@ class SelfdriveD:
     self.phone_battery_low = False
     self.npilot_onroad_test = False
     self.updater_busy = False
+    self.external_model = False
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
@@ -428,6 +429,12 @@ class SelfdriveD:
     if not SIMULATION or REPLAY:
       if self.sm['modelV2'].frameDropPerc > 20:
         self.events.add(EventName.modeldLagging)
+
+    if self.sm.updated['modelV2']:
+      external_model = self.sm['modelV2'].big
+      if self.external_model and not external_model:
+        self.events.add(EventName.externalModelLost)
+      self.external_model = external_model
 
     # Decrement personality on distance button press
     #if self.CP.openpilotLongitudinalControl:

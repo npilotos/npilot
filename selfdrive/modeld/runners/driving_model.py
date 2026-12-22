@@ -3,6 +3,7 @@ import base64
 import ctypes
 import math
 import pickle
+import time
 
 import numpy as np
 
@@ -26,6 +27,9 @@ def input_view(buffer, shape, dtype, offset):
 
 class DrivingModel:
   def __init__(self):
+    self.remote = None
+    self.remote_active = False
+    self.remote_parsed = (None, None)
     with artifact_lock():
       self.load()
 
@@ -129,7 +133,8 @@ class DrivingModel:
       np.copyto(self.frames[index], frame[:self.frame_copy_size])
     return self.frame_copies
 
-  def run(self, frames, transforms, desire, traffic_convention, action_t, vision_buffers=False, night=(0.0, 0.0)):
+  def run(self, frames, transforms, desire, traffic_convention, action_t, vision_buffers=False, night=(0.0, 0.0), in_control=True):
+    started = time.perf_counter()
     for frame in frames:
       if frame.dtype != np.uint8 or frame.size < self.frame_copy_size:
         raise ValueError('Invalid NV12 camera frame')
@@ -148,15 +153,28 @@ class DrivingModel:
       self.input_device.copy_from(self.input_host)
     new_img = self.run_warp(input_frame_0=input_frames[0], input_frame_1=input_frames[1], M_inv=self.transforms)
     self.input_queues['new_img'] = self.image_filter(new_img, night) if self.image_filter is not None else new_img
+    use_remote = self.remote is not None and self.remote.wants_frame(in_control)
+    if use_remote:
+      self.remote.send(self.input_queues['new_img'].numpy(), self.npy, started)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
+    remote_output = self.remote.receive() if use_remote else None
     raw = self.outputs['outputs'].numpy()[0]
     if not np.isfinite(raw).all():
       raise RuntimeError('Driving model returned non-finite output')
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    self.remote_active = remote_output is not None
+    if remote_output is None:
+      return self.parse(raw, self.output_slices)
+    # a late answer repeats the previous output, already parsed
+    if remote_output[0] is not self.remote_parsed[0]:
+      self.remote_parsed = (remote_output[0], self.parse(*remote_output))
+    return self.remote_parsed[1]
+
+  def parse(self, raw, output_slices):
     # The upstream parser mutates probability slices in place.
     prediction = raw.copy()
-    parsed = self.parser.parse_outputs({name: raw[np.newaxis, section] for name, section in self.output_slices.items()})
+    parsed = self.parser.parse_outputs({name: raw[np.newaxis, section] for name, section in output_slices.items()})
     parsed['raw_pred'] = prediction
     return parsed
 
@@ -167,6 +185,8 @@ class DrivingModel:
     for name in self.state_pairs:
       self.input_queues[name].assign(0).realize()
     self.prev_desire[:] = 0
+    if self.remote is not None:
+      self.remote.reset()
     if self.image_filter is not None:
       self.image_filter.reset()
     Device.default.synchronize()

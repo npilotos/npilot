@@ -144,4 +144,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SendCarParamLogs", {PERSISTENT, STRING}},
     {"NpilotLogging", {PERSISTENT, BOOL}},
     {"NpilotRecordVideo", {PERSISTENT, BOOL}},
+    {"JetlinkAddress", {PERSISTENT, STRING}},
+    {"JetlinkStatus", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, STRING}},
 };

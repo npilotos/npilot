@@ -17,6 +17,7 @@ from openpilot.system.hardware import NPILOT
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.runners.driving_model import DrivingModel
+from openpilot.selfdrive.modeld.remote_model import RemoteModel
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 
@@ -81,6 +82,11 @@ def main(demo=False):
   config_realtime_process(7, 54)
   model = DrivingModel()
   model.warmup()
+  params = Params()
+  if remote_address := params.get("JetlinkAddress"):
+    model.remote = RemoteModel(remote_address, model.input_shapes, model.output_slices, lambda status: params.put("JetlinkStatus", status))
+  # nothing can be in control in the onroad test: controlsd does not run
+  onroad_test = params.get_bool("NpilotOnroadTest")
 
   # visionipc clients
   while True:
@@ -111,7 +117,6 @@ def main(demo=False):
                   "controlsState", "liveDelay"])
 
   publish_state = PublishState()
-  params = Params()
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_FREQ)
@@ -259,11 +264,15 @@ def main(demo=False):
     lat_action_t = lat_delay + frame_delay + action_delay
     long_action_t = long_delay + frame_delay + action_delay
 
+    CC = sm['carControl']
+    in_control = not onroad_test and (not sm.seen['carControl'] or CC.enabled or CC.latActive or CC.longActive)
+
     mt1 = time.perf_counter()
     model_output = model.run([buf_main.data, buf_extra.data], np.stack([model_transform_main, model_transform_extra]),
                              vec_desire, traffic_convention, np.array([lat_action_t, long_action_t], dtype=np.float32), vision_buffers=True,
                              night=(sm["roadCameraState"].measuredGreyFraction,
-                                    (sm["wideRoadCameraState"] if use_extra_client else sm["roadCameraState"]).measuredGreyFraction))
+                                    (sm["wideRoadCameraState"] if use_extra_client else sm["roadCameraState"]).measuredGreyFraction),
+                             in_control=in_control)
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 
@@ -287,6 +296,7 @@ def main(demo=False):
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+      modelv2_send.modelV2.big = model.remote_active
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
 

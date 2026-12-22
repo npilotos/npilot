@@ -186,6 +186,7 @@ CustomHudRenderer::CustomHudRenderer() {
   ic_gps = hudIcon("gps", 40, 40);
   ic_storage = hudIcon("storage", 40, 40);
   ic_cpu = hudIcon("cpu", 40, 40);
+  ic_model = hudIcon("model", 40, 40);
   ic_wheel = hudIcon("wheel", 96, 96);
   ic_brake = hudIcon("brake", 70, 70);
   ic_tire = hudIcon("tire", 40, 96);
@@ -507,6 +508,39 @@ int CustomHudRenderer::drawDeviceState(QPainter &p, const QRect &rect, int top) 
   }
   rows.push_back({&ic_cpu, "CPU", QString::number((int)std::round(cpu_temp)) + "°C",
                   cpu_temp >= 85 ? kBadText : (cpu_temp >= 70 ? kWarn : kInk), {}, {}});
+
+  if (isNpilotOS()) {
+    static uint64_t model_read_ns = 0;
+    static bool external_model = false;
+    static std::string model_status;
+    if (model_read_ns == 0 || nanos_since_boot() - model_read_ns >= 1e9) {
+      model_read_ns = nanos_since_boot();
+      Params params;
+      external_model = !params.get("JetlinkAddress").empty();
+      model_status = params.get("JetlinkStatus");
+    }
+    if (external_model) {
+      const auto model = sm["modelV2"].getModelV2();
+      QString value = "-";
+      QColor color = kMuted;
+      const bool alive = sm.alive("modelV2");
+      if (alive && model.getBig()) {
+        const int ms = std::round(model.getModelExecutionTime() * 1000);
+        value = QString::number(ms) + "ms";
+        color = ms > 50 ? kWarn : kGood;
+      } else if (alive && (model_status == "ready" || model_status == "running")) {
+        value = tr("Ready");
+        color = kInk;
+      } else if (alive && (model_status == "reconnecting" || model_status == "not connected")) {
+        value = tr("Lost");
+        color = kWarn;
+      } else if (alive && !model_status.empty()) {
+        value = tr("Error");
+        color = kBadText;
+      }
+      rows.push_back({&ic_model, tr("Ext. model"), value, color, {}, {}});
+    }
+  }
 
   const int w = 410, x = rect.width() - 40 - w, y = top, row_h = 55, gap = 16, pad = 24;
   const int n = rows.size();

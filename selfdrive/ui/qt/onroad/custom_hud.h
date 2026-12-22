@@ -21,6 +21,7 @@ private:
   QPixmap ic_gps;
   QPixmap ic_storage;
   QPixmap ic_cpu;
+  QPixmap ic_model;
   QPixmap ic_wheel;
   QPixmap ic_brake;
   QPixmap ic_tire;

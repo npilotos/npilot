@@ -178,6 +178,7 @@ skip = "./third_party/*, ./tinygrad/*, ./tinygrad_repo/*, ./msgq/*, ./panda/*, .
 python_version = "3.11"
 exclude = [
   "cereal/",
+  "jetlink/",
   "msgq/",
   "msgq_repo/",
   "opendbc/",
@@ -237,6 +238,7 @@ target-version ="py311"
 exclude = [
   "body",
   "cereal",
+  "jetlink",
   "panda",
   "opendbc",
   "opendbc_repo",

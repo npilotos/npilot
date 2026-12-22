@@ -139,6 +139,8 @@ struct OnroadEvent @0xc4fa6047f024e718 {
 
     updateInProgress @102;
 
+    externalModelLost @103;
+
     soundsUnavailableDEPRECATED @47;
   }
 }
@@ -1075,6 +1077,7 @@ struct ModelDataV2 {
   frameDropPerc @2 :Float32;
   timestampEof @3 :UInt64;
   modelExecutionTime @15 :Float32;
+  big @27 :Bool;
   rawPredictions @16 :Data;
 
   # predicted future position, orientation, etc..
