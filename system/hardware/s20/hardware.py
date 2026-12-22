@@ -1,15 +1,20 @@
 """nPilotOS (Galaxy S20): openpilot runs in an Ubuntu chroot on Android and
 otherwise behaves as PC. Only what has to go through Android lives here."""
+import contextlib
 import os
 import re
 import subprocess
 
 from cereal import log
+from openpilot.common.util import sudo_write
 from openpilot.system.hardware.base import ThermalConfig, ThermalZone
 from openpilot.system.hardware.pc.hardware import Pc
 
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
+
+OFFROAD_MIN_CPU_KHZ = {0: 691200, 7: 844800}
+ONROAD_MIN_CPU_KHZ = {0: 1420800, 7: 1747200}
 
 
 def android(*args: str) -> None:
@@ -40,6 +45,11 @@ class S20(Pc):
 
   def shutdown(self):
     android("/system/bin/reboot", "-p")
+
+  def set_power_save(self, powersave_enabled):
+    for policy, khz in (OFFROAD_MIN_CPU_KHZ if powersave_enabled else ONROAD_MIN_CPU_KHZ).items():
+      with contextlib.suppress(OSError):
+        sudo_write(str(khz), f"/sys/devices/system/cpu/cpufreq/policy{policy}/scaling_min_freq")
 
   def uninstall(self):
     from openpilot.common.params import Params
