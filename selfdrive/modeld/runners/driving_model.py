@@ -15,6 +15,8 @@ from tinygrad.helpers import round_up
 from tinygrad.uop.ops import UOp
 from examples.openpilot.helpers import load_pickle
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.modeld.npilot_image import ImageFilter
+from openpilot.selfdrive.modeld.runners.frame_jit import FrameJit
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.runners.artifacts import artifact_lock, validate_artifacts
 from openpilot.system.hardware import NPILOT
@@ -63,11 +65,13 @@ class DrivingModel:
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
                     for name, (shape, dtype, device) in artifact['output_specs'].items()}
+    # Only the temporal outputs swap buffers. Keep reading fresh predictions from the fixed output.
+    self.prediction_buffer = self.outputs['outputs']._buffer()
     self.parser = Parser()
     # nPilotOS: the S20 image brought closer to the comma 3's (selfdrive/modeld/npilot_image.py)
     self.image_filter = None
     if NPILOT:
-      from openpilot.selfdrive.modeld.npilot_image import ImageFilter
+      self.run_warp = FrameJit(self.run_warp, {name: spec[0] for name, spec in warp['input_specs'].items()})
       self.image_filter = ImageFilter(self.input_shapes['new_img'][0], self.device)
 
   def pack_inputs(self):
@@ -90,7 +94,7 @@ class DrivingModel:
       offset += round_up(self.npy[name].nbytes, 128)
     self.frames = self.packed_input[host_size:].reshape(2, self.frame_copy_size)
     # the host inputs alone, for runs whose frames the GPU reads in place
-    self.input_host_values = self.input_host.view(host_size, dtypes.uint8, 0).ensure_allocated()
+    self.input_host_values = memoryview(self.packed_input)[:host_size]
     self.input_device_values = self.input_device.view(host_size, dtypes.uint8, 0).ensure_allocated()
     self.frame_copies = [input_view(self.input_device, (self.frame_copy_size,), dtypes.uint8, host_size + i * self.frame_copy_size)
                          for i in range(2)]
@@ -119,6 +123,11 @@ class DrivingModel:
     self.dcache_clean.fxn(ctypes.c_uint64(line), (addr + self.frame_copy_size - line + 63) // 64)
     return tensor
 
+  def clear_frame_maps(self):
+    if isinstance(self.run_warp, FrameJit):
+      self.run_warp.clear()
+    self.frame_maps.clear()
+
   def frame_inputs(self, frames, vision_buffers):
     # Camera frames are mapped only while they are VisionIPC buffers: the mappings are kept until
     # reset(), which modeld calls after reconnecting (the client remaps its buffers then).
@@ -128,7 +137,7 @@ class DrivingModel:
       except (RuntimeError, MemoryError):
         # buffers the GPU cannot map (shm, without ion; tinygrad reports a failed map as MemoryError): copy them
         self.map_frames = False
-        self.frame_maps.clear()
+        self.clear_frame_maps()
     for index, frame in enumerate(frames):
       np.copyto(self.frames[index], frame[:self.frame_copy_size])
     return self.frame_copies
@@ -148,23 +157,29 @@ class DrivingModel:
     self.npy['traffic_convention'][:] = traffic_convention
     self.npy['action_t'][:] = action_t
     if frames_mapped:
-      self.input_device_values.copy_from(self.input_host_values)
+      # IR3 maps this buffer on the CPU. Synchronize and write just the transforms and model inputs
+      # without scheduling a tinygrad copy for each frame.
+      self.input_device_values.as_memoryview(allow_zero_copy=True)[:] = self.input_host_values
     else:
       self.input_device.copy_from(self.input_host)
+    if self.image_filter is not None:
+      # Updating the tables synchronizes the GPU. Do it before submitting the warp.
+      self.image_filter.set_night(night)
     new_img = self.run_warp(input_frame_0=input_frames[0], input_frame_1=input_frames[1], M_inv=self.transforms)
-    self.input_queues['new_img'] = self.image_filter(new_img, night) if self.image_filter is not None else new_img
+    self.input_queues['new_img'] = self.image_filter.apply(new_img) if self.image_filter is not None else new_img
     use_remote = self.remote is not None and self.remote.wants_frame(in_control)
     if use_remote:
       self.remote.send(self.input_queues['new_img'].numpy(), self.npy, started)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     remote_output = self.remote.receive() if use_remote else None
-    raw = self.outputs['outputs'].numpy()[0]
+    raw = self.prediction_buffer.numpy().reshape(self.outputs['outputs'].shape)[0]
     if not np.isfinite(raw).all():
       raise RuntimeError('Driving model returned non-finite output')
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     self.remote_active = remote_output is not None
     if remote_output is None:
+      self.remote_parsed = (None, None)
       return self.parse(raw, self.output_slices)
     # a late answer repeats the previous output, already parsed
     if remote_output[0] is not self.remote_parsed[0]:
@@ -180,11 +195,13 @@ class DrivingModel:
 
   def reset(self):
     Device.default.synchronize()
-    self.frame_maps.clear()
+    self.clear_frame_maps()
     self.packed_input[:] = 0
     for name in self.state_pairs:
       self.input_queues[name].assign(0).realize()
     self.prev_desire[:] = 0
+    self.remote_active = False
+    self.remote_parsed = (None, None)
     if self.remote is not None:
       self.remote.reset()
     if self.image_filter is not None:

@@ -8,6 +8,9 @@ SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
 ConfidenceClass = log.ModelDataV2.ConfidenceClass
 
+# With fixed sample times and degree, the least-squares fit is linear in the path coordinates.
+PATH_FIT = np.polynomial.polynomial.polyfit(ModelConstants.T_IDXS, np.eye(ModelConstants.IDX_N), ModelConstants.POLY_PATH_DEGREE)
+
 
 class PublishState:
   def __init__(self):
@@ -42,9 +45,8 @@ def fill_xyvat(builder, t, x, y, v, a, x_std=None, y_std=None, v_std=None, a_std
   if a_std is not None:
     builder.aStd = a_std.tolist()
 
-def fill_xyz_poly(builder, degree, x, y, z):
-  xyz = np.stack([x, y, z], axis=1)
-  coeffs = np.polynomial.polynomial.polyfit(ModelConstants.T_IDXS, xyz, deg=degree)
+def fill_xyz_poly(builder, xyz):
+  coeffs = PATH_FIT @ xyz
   builder.xCoefficients = coeffs[:, 0].tolist()
   builder.yCoefficients = coeffs[:, 1].tolist()
   builder.zCoefficients = coeffs[:, 2].tolist()
@@ -90,7 +92,7 @@ def fill_model_msg(base_msg: capnp._DynamicStructBuilder, extended_msg: capnp._D
   fill_xyzt(modelV2.orientationRate, ModelConstants.T_IDXS, *net_output_data['plan'][0,:,Plan.ORIENTATION_RATE].T)
 
   # poly path
-  fill_xyz_poly(driving_model_data.path, ModelConstants.POLY_PATH_DEGREE, *net_output_data['plan'][0,:,Plan.POSITION].T)
+  fill_xyz_poly(driving_model_data.path, net_output_data['plan'][0,:,Plan.POSITION])
 
   # action
   modelV2.action = action

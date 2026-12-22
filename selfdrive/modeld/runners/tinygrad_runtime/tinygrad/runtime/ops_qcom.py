@@ -311,6 +311,12 @@ class QCOMAllocator(Allocator['QCOMDevice']):
   def _alloc(self, size:int, options:BufferSpec) -> BufferStorage:
     return self.dev._gpu_map(options.external_ptr, size) if options.external_ptr else self.dev._gpu_alloc(size)
 
+  def do_free(self, storage:BufferStorage, options:BufferSpec):
+    super().do_free(storage, options)
+    # The caller owns the external pointer, but we own the KGSL mapping created for a CPU pointer.
+    if options.external_ptr is not None and storage.meta and storage.meta[0] is not None and not storage.meta[1]:
+      self._free(storage, options)
+
   def _free(self, storage:BufferStorage, options:BufferSpec):
     self.dev.synchronize()
     self.dev._gpu_free(storage)

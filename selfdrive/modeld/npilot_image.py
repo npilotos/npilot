@@ -62,34 +62,48 @@ def brightness_table(cubic=BRIGHTNESS_CUBIC) -> np.ndarray:
   return np.clip(np.polyval(cubic, x) + 0.5, 0, 255).astype(np.uint8)
 
 
+def night_tables(day, night):
+  levels = np.arange(101, dtype=np.float32)[:, None] / 100
+  d, n = (brightness_table(curve).astype(np.float32) for curve in (day, night))
+  tables = np.clip(np.round(d + levels * (n - d)), 0, 255)
+  return np.clip(np.round(255 * (tables / 255) ** OUTPUT_GAMMA), 0, 255).astype(np.uint8)
+
+
 class ImageFilter:
   """Applied to the warped model input (uint8, frames x 6 x H x W: 4 luma, U, V channels; frame 0 the main camera,
   frame 1 the ultra-wide); keeps the denoised values between frames on the GPU. Each call takes how dark each
   camera's scene is (`night`, 0 day .. 1 night, from the camera bridge)."""
   def __init__(self, shape, device):
+    from openpilot.selfdrive.modeld.runners.frame_jit import FrameJit
     assert shape[0] == 2, 'main and wide frames'
     self.device = device
     self.prev = Tensor.zeros(shape, dtype=dtypes.float32, device=device).contiguous().realize()
-    self.day = [brightness_table(BRIGHTNESS_CUBIC).astype(np.float32), brightness_table(BRIGHTNESS_CUBIC_WIDE).astype(np.float32)]
-    self.night = [brightness_table(NIGHT_BRIGHTNESS_CUBIC).astype(np.float32), brightness_table(NIGHT_BRIGHTNESS_CUBIC_WIDE).astype(np.float32)]
+    self.main_tables = night_tables(BRIGHTNESS_CUBIC, NIGHT_BRIGHTNESS_CUBIC)
+    self.wide_tables = night_tables(BRIGHTNESS_CUBIC_WIDE, NIGHT_BRIGHTNESS_CUBIC_WIDE)
+    self.gammas = np.array([temporal_gamma(TEMPORAL_STRENGTH + i / 100 * (NIGHT_TEMPORAL_STRENGTH - TEMPORAL_STRENGTH))
+                            for i in range(101)], dtype=np.float32)
     self.table_offset = Tensor(np.array([0, 256], dtype=np.int32).reshape(2, 1, 1, 1), device=device).realize()
     # per call: one 256-entry table per frame (indexed by luma + 256 * frame) and each frame's temporal gamma
     self.table = Tensor.zeros(512, dtype=dtypes.uint8, device=device).contiguous().realize()
     self.gamma = Tensor.zeros(2, 1, 1, 1, dtype=dtypes.float32, device=device).contiguous().realize()
-    self.run = TinyJit(self._run)
+    self.run = FrameJit(TinyJit(self._run), {0: shape})
     self.fresh = True
     self.last_night = None
 
   def set_night(self, night):
-    night = tuple(round(float(np.clip(n, 0.0, 1.0)), 2) for n in night)  # steps of 0.01: a new table only when it moves
-    if night == self.last_night: return
-    self.last_night = night
-    table = np.concatenate([np.clip(np.round(d + n * (t - d)), 0, 255) for d, t, n in zip(self.day, self.night, night)])
-    table = np.clip(np.round(255 * (table / 255) ** OUTPUT_GAMMA), 0, 255).astype(np.uint8)
-    gamma = np.array([temporal_gamma(TEMPORAL_STRENGTH + n * (NIGHT_TEMPORAL_STRENGTH - TEMPORAL_STRENGTH)) for n in night],
-                     dtype=np.float32).reshape(2, 1, 1, 1)
-    self.table.assign(Tensor(table, device=self.device)).realize()
-    self.gamma.assign(Tensor(gamma, device=self.device)).realize()
+    # Preserve rounding to two decimal places before converting to a table index.
+    levels = tuple(round(round(min(1., max(0., float(n))), 2) * 100) for n in night)
+    if levels == self.last_night: return
+    # Replay tools can replace the table before the first frame. Bind the same buffers the filter captures.
+    if self.last_night is None:
+      self.table_buffer = self.table._buffer()
+      self.gamma_buffer = self.gamma._buffer()
+    main, wide = levels
+    table = self.table_buffer.as_memoryview(allow_zero_copy=True)
+    table[:256] = self.main_tables[main]
+    table[256:] = self.wide_tables[wide]
+    self.gamma_buffer.as_memoryview(allow_zero_copy=True)[:] = self.gammas[[main, wide]].tobytes()
+    self.last_night = levels
 
   def _run(self, img: Tensor) -> Tensor:
     cur = img.cast(dtypes.float32)
@@ -107,6 +121,9 @@ class ImageFilter:
 
   def __call__(self, img: Tensor, night=(0.0, 0.0)) -> Tensor:
     self.set_night(night)
+    return self.apply(img)
+
+  def apply(self, img: Tensor) -> Tensor:
     if self.fresh:
       # hqdn3d starts from the first frame itself
       self.prev.assign(img.cast(dtypes.float32)).realize()
@@ -115,3 +132,4 @@ class ImageFilter:
 
   def reset(self):
     self.fresh = True
+    self.run.clear()
