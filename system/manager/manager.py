@@ -104,7 +104,7 @@ def manager_cleanup() -> None:
 
 
 # Driving processes to run during an onroad test (NpilotOnroadTest).
-NPILOT_ONROAD_TEST_PROCS = {"npilot_camerad", "modeld", "calibrationd"}
+NPILOT_ONROAD_TEST_PROCS = {"npilot_camerad", "modeld", "calibrationd", "npilot_iphone_link"}
 
 
 def manager_thread() -> None:

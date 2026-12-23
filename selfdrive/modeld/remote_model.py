@@ -17,7 +17,7 @@ import numpy as np
 from jetlink.client import EngineMissing, JetlinkClient
 from jetlink.protocol import NotFinite
 from jetlink.transport.priority import background_thread
-from jetlink.transport.tcp import DEFAULT_PORT
+from jetlink.transport.tcp import DEFAULT_PORT, TcpTransport
 from openpilot.common.swaglog import cloudlog
 
 FRAME_DEADLINE = 0.046  # from the start of the frame; a later answer is not waited for
@@ -34,12 +34,18 @@ STABLE_SECONDS = 60.0
 CONNECT_TIMEOUT = 3.0
 LOCAL_ONLY_OUTPUTS = {'hidden_state', 'pad'}
 AUTO_ADDRESS = 'auto'
+IPHONE_ADDRESS = ('127.0.0.1', 5598)  # system/npilot/iphone_link.cc, while an iPhone is on a USB cable
 WIRED_INTERFACE = re.compile(r'(eth|usb)\d+')
 WIRED_RULE_PRIORITY = '9000'  # ahead of Android's own rules
 
 
 class UnsupportedModel(Exception):
   pass
+
+
+class IphoneTransport(TcpTransport):
+  def link_info(self) -> dict:
+    return {'kind': 'cable'}
 
 
 def parse_address(address: str) -> tuple[str, int] | None:
@@ -133,6 +139,13 @@ class RemoteModel:
       self.wake.clear()
 
   def connect(self) -> tuple:
+    if self.host.lower() == AUTO_ADDRESS:
+      try:
+        return self.open(*IPHONE_ADDRESS, transport=IphoneTransport)
+      except EngineMissing:
+        raise
+      except OSError:
+        pass
     host, wired = self.host, wired_route()
     if host.lower() == AUTO_ADDRESS:
       if wired is None:
@@ -140,7 +153,10 @@ class RemoteModel:
       host = wired['gateway']
     if wired is not None and host == wired['gateway']:
       prefer_wired(wired)
-    client = JetlinkClient.open_tcp(host, self.port, connect_timeout=CONNECT_TIMEOUT, name='modeld')
+    return self.open(host, self.port)
+
+  def open(self, host: str, port: int, transport=TcpTransport) -> tuple:
+    client = JetlinkClient(transport.connect(host, port, timeout=CONNECT_TIMEOUT), name='modeld')
     try:
       hello = client.hello()
       # the server's choice of model, or without one the model it has loaded

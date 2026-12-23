@@ -17,6 +17,7 @@
 #include "selfdrive/ui/qt/widgets/scrollview.h"
 #include "selfdrive/ui/qt/offroad/developer_panel.h"
 #include "selfdrive/ui/qt/offroad/firehose.h"
+#include "selfdrive/ui/qt/offroad/jetlink_hub.h"
 #include "selfdrive/ui/qt/widgets/toggle.h"
 #include "selfdrive/ui/ui.h"
 #include "selfdrive/ui/qt/util.h"
@@ -844,13 +845,13 @@ void CommunityPanel::restartOnChange(ParamControl *toggle, const QString &param)
 
 JetlinkPanel::JetlinkPanel(QWidget *parent) : ListWidget(parent) {
   server = new ButtonControl(tr("External model server"), tr("CHANGE"),
-                             tr("Runs a larger driving model on a computer with Jetlink. If it is connected before you engage, it drives. "
+                             tr("Runs a larger driving model on an inference device with Jetlink. If it is connected before you engage, it drives. "
                                 "If the connection is lost, the built-in model takes over until you disengage."), this);
   connect(server, &ButtonControl::clicked, this, &JetlinkPanel::selectServer);
   addItem(server);
 
-  status = new LabelControl(tr("Status"), "", "", this);
-  addItem(status);
+  hub = new JetlinkHub(this);
+  addItem(hub);
 
   timer = new QTimer(this);
   timer->setInterval(1000);
@@ -869,25 +870,15 @@ void JetlinkPanel::hideEvent(QHideEvent *event) {
 void JetlinkPanel::refresh() {
   const QString address = QString::fromStdString(params.get("JetlinkAddress"));
   const std::string state = params.get("JetlinkStatus");
-  QString text;
-  if (!uiState()->scene.started) text = tr("connects when the ignition is on");
-  else if (state == "running") text = tr("in use");
-  else if (state == "ready") text = tr("connected");
-  else if (state == "reconnecting") text = tr("reconnecting");
-  else if (state == "not connected") text = tr("not connected");
-  else if (state == "no model on the server") text = tr("no model on the server");
-  else if (state == "unsupported model") text = tr("model not supported");
-  else if (state == "invalid address") text = tr("invalid address");
-  else text = tr("connecting");
-  server->setValue(address.isEmpty() ? tr("Off") : address.toLower() == "auto" ? tr("LAN cable (automatic)") : address);
-  status->setText(text);
-  status->setVisible(!address.isEmpty());
+  server->setValue(address.isEmpty() ? tr("Off") : address.toLower() == "auto" ? tr("Automatic (USB or Ethernet)") : address);
+  hub->refresh(uiState()->scene.pandaType != cereal::PandaState::PandaType::UNKNOWN,
+               uiState()->scene.started && (state == "running" || state == "ready"));
 }
 
 void JetlinkPanel::selectServer() {
   const QString current = QString::fromStdString(params.get("JetlinkAddress"));
   const bool automatic = current.toLower() == "auto";
-  const QString off = tr("Off"), lan = tr("LAN cable (automatic)"), enter = tr("Enter an address");
+  const QString off = tr("Off"), lan = tr("Automatic (USB or Ethernet)"), enter = tr("Enter an address");
   QStringList options = {off, lan};
   if (!current.isEmpty() && !automatic) options << current;
   options << enter;

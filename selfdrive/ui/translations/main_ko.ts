@@ -446,6 +446,69 @@
     </message>
 </context>
 <context>
+    <name>JetlinkHub</name>
+    <message>
+        <source>Car charger</source>
+        <translation>차량 충전기</translation>
+    </message>
+    <message>
+        <source>USB-C cable</source>
+        <translation>USB-C 케이블</translation>
+    </message>
+    <message>
+        <source>Panda</source>
+        <translation>판다</translation>
+    </message>
+    <message>
+        <source>USB A-A cable</source>
+        <translation>USB A-A 케이블</translation>
+    </message>
+    <message>
+        <source>Cable without 5V power</source>
+        <translation>5V 전원 없는 케이블</translation>
+    </message>
+    <message>
+        <source>Inference device</source>
+        <translation>추론기기</translation>
+    </message>
+    <message>
+        <source>Ethernet cable</source>
+        <translation>이더넷 케이블</translation>
+    </message>
+    <message>
+        <source>USB cable</source>
+        <translation>USB 케이블</translation>
+    </message>
+    <message>
+        <source>connected</source>
+        <translation>연결됨</translation>
+    </message>
+    <message>
+        <source>not connected</source>
+        <translation>연결 안 됨</translation>
+    </message>
+    <message>
+        <source>standby</source>
+        <translation>대기 중</translation>
+    </message>
+    <message>
+        <source>when driving</source>
+        <translation>주행 때 연결</translation>
+    </message>
+    <message>
+        <source>USB hub</source>
+        <translation>USB 허브</translation>
+    </message>
+    <message>
+        <source>Phone</source>
+        <translation>폰</translation>
+    </message>
+    <message>
+        <source>the hub&apos;s own USB-C cable</source>
+        <translation>허브에 달린 USB-C 선</translation>
+    </message>
+</context>
+<context>
     <name>JetlinkPanel</name>
     <message>
         <source>External model server</source>
@@ -456,56 +519,16 @@
         <translation>변경</translation>
     </message>
     <message>
-        <source>Runs a larger driving model on a computer with Jetlink. If it is connected before you engage, it drives. If the connection is lost, the built-in model takes over until you disengage.</source>
-        <translation>Jetlink를 켠 컴퓨터에서 더 큰 주행 모델을 돌려요. 인게이지 전에 연결되면 외부 모델로 주행하고, 주행 중 끊기면 기본 모델로 바뀌어요. 다시 연결되면 인게이지를 푼 뒤 외부 모델로 돌아가요.</translation>
-    </message>
-    <message>
-        <source>Status</source>
-        <translation>상태</translation>
-    </message>
-    <message>
-        <source>connects when the ignition is on</source>
-        <translation>시동을 켜면 연결돼요</translation>
-    </message>
-    <message>
-        <source>in use</source>
-        <translation>사용 중</translation>
-    </message>
-    <message>
-        <source>connected</source>
-        <translation>연결됨</translation>
-    </message>
-    <message>
-        <source>reconnecting</source>
-        <translation>다시 연결 중</translation>
-    </message>
-    <message>
-        <source>not connected</source>
-        <translation>연결 안 됨</translation>
-    </message>
-    <message>
-        <source>no model on the server</source>
-        <translation>서버에 모델 없음</translation>
-    </message>
-    <message>
-        <source>model not supported</source>
-        <translation>지원하지 않는 모델</translation>
-    </message>
-    <message>
-        <source>invalid address</source>
-        <translation>잘못된 주소</translation>
-    </message>
-    <message>
-        <source>connecting</source>
-        <translation>연결 중</translation>
+        <source>Runs a larger driving model on an inference device with Jetlink. If it is connected before you engage, it drives. If the connection is lost, the built-in model takes over until you disengage.</source>
+        <translation>Jetlink를 켠 추론기기에서 더 큰 주행 모델을 돌려요. 인게이지 전에 연결되면 외부 모델로 주행하고, 주행 중 끊기면 기본 모델로 바뀌어요. 다시 연결되면 인게이지를 푼 뒤 외부 모델로 돌아가요.</translation>
     </message>
     <message>
         <source>Off</source>
         <translation>꺼짐</translation>
     </message>
     <message>
-        <source>LAN cable (automatic)</source>
-        <translation>랜선 자동 연결</translation>
+        <source>Automatic (USB or Ethernet)</source>
+        <translation>자동 연결 (USB·이더넷)</translation>
     </message>
     <message>
         <source>Enter an address</source>
@@ -1337,8 +1360,20 @@ location set</source>
         <translation>메모리 %1% 사용</translation>
     </message>
     <message>
-        <source>Built</source>
-        <translation>빌드됨</translation>
+        <source>External model</source>
+        <translation>외부 모델</translation>
+    </message>
+    <message>
+        <source>Standby (%1) · when driving</source>
+        <translation>대기 중 (%1) · 주행 때 연결</translation>
+    </message>
+    <message>
+        <source>%1 · when driving</source>
+        <translation>%1 · 주행 때 연결</translation>
+    </message>
+    <message>
+        <source>Ethernet</source>
+        <translation>이더넷</translation>
     </message>
     <message>
         <source>Not built</source>

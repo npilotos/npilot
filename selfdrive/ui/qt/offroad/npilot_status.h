@@ -20,16 +20,17 @@ public:
   void refresh();
 
 private:
-  enum Level { Unknown, Ok, Warning, Error };
-  struct Row { QLabel *dot, *value, *hint; int level = -1; };
+  enum Level { Unknown, Ok, Warning, Error, Standby };
+  struct Row { QLabel *name, *dot, *value, *hint; int level = -1; };
 
   Row addRow();
   void setRow(Row &row, Level level, const QString &value, const QString &hint = "");
   void updateState(const UIState &s);
   void showAndroidStatus(const QString &out, bool ok);
   void readLocal();
+  void readExternalModel();
 
-  Row camera, imu, panda, model, device, power, network;
+  Row camera, imu, panda, model, external_model, device, power, network;
   QProcess *android_proc;
   bool refresh_pending = false;
   QStringList thermal_zones;
