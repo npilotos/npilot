@@ -131,7 +131,8 @@ void OnroadWindow::updateState(const UIState &s) {
     }
   }
 
-  QColor bgColor = bg_colors[s.status];
+  const bool big_model = s.sm->alive("modelV2") && (*s.sm)["modelV2"].getModelV2().getBig();
+  QColor bgColor = s.status == STATUS_ENGAGED && big_model ? bg_color_big_model : bg_colors[s.status];
   if (bg != bgColor) {
     // repaint border
     bg = bgColor;

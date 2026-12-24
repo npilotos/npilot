@@ -478,6 +478,8 @@ struct CarControl {
       slowingDownSpeed @9;
       cruiseOn @10;
       cruiseOff @11;
+
+      engageExternalModel @12;
     }
   }
 
