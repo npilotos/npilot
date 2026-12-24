@@ -1,0 +1,15 @@
+import glob
+import os
+
+Import('env')
+lenv = env.Clone()
+runtime = Dir('runners/tinygrad_runtime').abspath
+sources = [path for path in glob.glob(runtime + '/**/*.py', recursive=True) if '__pycache__' not in path]
+sources += ['compile_driving.py', 'runners/tinygrad_setup.py', 'runners/artifacts.py',
+            'runners/tinygrad_runtime/REVISION', 'models/model_manifest.json',
+            'models/driving_supercombo.onnx', 'models/dmonitoring_model.onnx']
+targets = ['models/driving_tinygrad.pkl', 'models/driving_warp_tinygrad.pkl', 'models/driving_build.json']
+# no DM models on non-TICI Adreno (nPilotOS, see runners/tinygrad_setup.py uses_ir3)
+if os.path.exists('/TICI') or not os.path.exists('/dev/kgsl-3d0'):
+  targets += ['models/dmonitoring_model_tinygrad.pkl', 'models/dm_warp_tinygrad.pkl']
+lenv.Command(targets, sources, 'python3 -m openpilot.selfdrive.modeld.compile_driving')
