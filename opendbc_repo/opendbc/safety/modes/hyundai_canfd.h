@@ -208,41 +208,38 @@ static bool hyundai_canfd_rx_before_fwd(const CANPacket_t *msg) {
   return hyundai_canfd_angle_steering && hyundai_canfd_bus2_long() && msg_matches(msg, 0xCBU, 2U, 24U);
 }
 
-static void hyundai_canfd_set_checksum(CANPacket_t *msg) {
-  const uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
-  msg->data[0] = crc & 0xFFU;
-  msg->data[1] = (crc >> 8) & 0xFFU;
-}
-
-// Repeat the car's message with only the masked bits of one byte taken from the host.
-static void hyundai_canfd_repeat(CANPacket_t *tx, const CANPacket_t *rx, int byte, uint8_t mask) {
-  const uint8_t bits = tx->data[byte] & mask;
+// Repeat the car's message with only the masked bits taken from the host.
+static void hyundai_canfd_repeat(CANPacket_t *tx, const CANPacket_t *rx, const uint8_t *mask) {
   const int len = GET_LEN(rx);
   for (int i = 3; i < len; i++) {
-    tx->data[i] = rx->data[i];
+    tx->data[i] = (rx->data[i] & (uint8_t)(~mask[i])) | (tx->data[i] & mask[i]);
   }
   tx->data[2] = rx->data[2] + 1U;
-  tx->data[byte] = (rx->data[byte] & (uint8_t)(~mask)) | bits;
-  hyundai_canfd_set_checksum(tx);
+
+  const uint32_t crc = hyundai_common_canfd_compute_checksum(tx);
+  tx->data[0] = crc & 0xFFU;
+  tx->data[1] = (crc >> 8) & 0xFFU;
 }
 
 static bool hyundai_canfd_tx_after_rx(CANPacket_t *tx, const CANPacket_t *rx) {
+  // LFA icon, lane lines and lane change display
+  static const uint8_t CLUSTER_MASK[32] = {[7] = 0x7EU, [8] = 0x03U, [10] = 0x0FU, [11] = 0x3CU, [12] = 0xF0U, [13] = 0x01U,
+                                           [15] = 0x3FU, [28] = 0xFFU, [29] = 0x0FU};
+  static const uint8_t BLINKER_MASK[32] = {[3] = 0x60U};
+  static const uint8_t BUTTON_MASK[16] = {[10] = 0x07U};
+  static const uint8_t DRIVER_BUTTON_MASK[16] = {0U};
+
   bool ret = false;
   if (hyundai_canfd_lka_steering && hyundai_canfd_ccnc) {
     if (msg_matches(tx, 0x161U, 1U, 32U) && msg_matches(rx, 0x161U, 1U, 32U)) {
-      // Cover the ADAS ECU's cluster message as soon as it is received, keeping its current alerts and sounds.
-      for (int i = 16; i < 22; i++) {
-        tx->data[i] = rx->data[i];
-      }
-      hyundai_canfd_set_checksum(tx);
+      hyundai_canfd_repeat(tx, rx, CLUSTER_MASK);
       ret = true;
     } else if (!hyundai_longitudinal && msg_matches(tx, 0x1EAU, 1U, 32U) && msg_matches(rx, 0x1EAU, 1U, 32U)) {
-      // blinker request
-      hyundai_canfd_repeat(tx, rx, 3, 0x60U);
+      hyundai_canfd_repeat(tx, rx, BLINKER_MASK);
       ret = true;
     } else if (!hyundai_longitudinal && msg_matches(tx, 0x10BU, 1U, 16U) && msg_matches(rx, 0x10BU, 1U, 16U)) {
-      // cruise buttons, the driver's own press has priority
-      hyundai_canfd_repeat(tx, rx, 10, (rx->data[10] == 0U) ? 0x07U : 0x00U);
+      // the driver's own press has priority
+      hyundai_canfd_repeat(tx, rx, (rx->data[10] == 0U) ? BUTTON_MASK : DRIVER_BUTTON_MASK);
       ret = true;
     } else {
       ret = false;

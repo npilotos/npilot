@@ -58,8 +58,6 @@ class SpeedController:
     self.ecan_error_base = 0
     self.driver_btn_timer = 0
     self.follow_set_speed = True
-    self.btn_set_speed = 0
-    self.single_btn_msg = False
     self.btn_sent = False
 
     self.params = Params()
@@ -141,7 +139,6 @@ class SpeedController:
     self.wait_timer = 0
     self.alive_timer = 0
     self.btn = Buttons.NONE
-    self.btn_set_speed = 0
     self.target_speed = 0.
 
     self.max_speed_clu = 0.
@@ -429,10 +426,7 @@ class SpeedController:
     elif ascc_enabled and CS.vEgo > 0.1:
       if self.alive_timer == 0:
         current_set_speed_clu = int(round(CS.cruiseState.speed * self.speed_conv_to_clu))
-        if self.buttons_0x10b and self.btn_set_speed > 0 and abs(current_set_speed_clu - self.btn_set_speed) > 1:
-          self.single_btn_msg = True  # the car counted one press more than once
         self.btn = self._get_button(current_set_speed_clu)
-        self.btn_set_speed = current_set_speed_clu if self.btn != Buttons.NONE else 0
         self.alive_count = self.get_alive_count()
 
       if self.btn != Buttons.NONE:
@@ -443,7 +437,8 @@ class SpeedController:
 
         self.alive_timer += 1
 
-        if self.alive_timer >= self.alive_count or (self.single_btn_msg and can is not None):
+        # The car's own released messages are in between, so it can count several 0x10b messages as several presses.
+        if self.alive_timer >= self.alive_count or (self.buttons_0x10b and can is not None):
           self.alive_timer = 0
           self.wait_timer = self.get_wait_count()
           self.btn = Buttons.NONE
