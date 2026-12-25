@@ -100,6 +100,7 @@ class SpeedController:
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
     self.v_cruise_kph_resume = 0
+    self.set_speed_clu_resume = 0
 
     #if self.params.get_bool('SendCarParamLogs'):
     #  threading.Thread(target=self._upload_log_thread, daemon=True).start()
@@ -331,6 +332,10 @@ class SpeedController:
 
   def _follow_driver_set_speed(self, CS, v_cruise_kph):
     set_speed_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+    # The driver adjusts the set speed shown by the car, only short presses during a limit adjust the one to return to.
+    pressed = any(b.pressed and b.type in (ButtonType.accelCruise, ButtonType.decelCruise) for b in CS.buttonEvents)
+    if self.long_pressed or (pressed and self.cruise_speed_kph >= v_cruise_kph):
+      self.follow_set_speed = True
     if self.CI.CS.cruise_buttons[-1] != Buttons.NONE:
       self.driver_btn_timer = DRIVER_BTN_FRAMES
     elif self.driver_btn_timer > 0:
@@ -360,6 +365,7 @@ class SpeedController:
       # A resumed stock cruise continues with the set speed lowered here, so keep the driver's own until SET is pressed.
       if self.prev_cruise_enabled:
         self.v_cruise_kph_resume = v_cruise_kph if self.btn_sent else 0
+        self.set_speed_clu_resume = self.kph_to_clu(CS.cruiseState.speed * CV.MS_TO_KPH)
       if self.hyundai and Buttons.SET_DECEL in self.CI.CS.cruise_buttons:
         self.v_cruise_kph_resume = 0
       v_cruise_kph = V_CRUISE_UNSET
@@ -367,6 +373,11 @@ class SpeedController:
       self.long_pressed = False
       self.driver_btn_timer = 0
       self.follow_set_speed = True
+
+    # A different set speed means a newly set cruise, not a resumed one. The last button press may still change it by one.
+    if (not CS.cruiseState.enabled or not self.prev_cruise_enabled) and \
+       abs(self.kph_to_clu(CS.cruiseState.speed * CV.MS_TO_KPH) - self.set_speed_clu_resume) > 1:
+      self.v_cruise_kph_resume = 0
 
     if self.prev_cruise_enabled != CS.cruiseState.enabled:
       self.prev_cruise_enabled = CS.cruiseState.enabled
