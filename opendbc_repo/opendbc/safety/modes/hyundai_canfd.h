@@ -208,11 +208,47 @@ static bool hyundai_canfd_rx_before_fwd(const CANPacket_t *msg) {
   return hyundai_canfd_angle_steering && hyundai_canfd_bus2_long() && msg_matches(msg, 0xCBU, 2U, 24U);
 }
 
-static bool hyundai_canfd_tx_after_rx(const CANPacket_t *tx, const CANPacket_t *rx) {
-  // Cover the ADAS ECU's cluster message as soon as it is received, except when its alerts or sounds just changed.
-  return hyundai_canfd_lka_steering && hyundai_canfd_ccnc &&
-         msg_matches(tx, 0x161U, 1U, 32U) && msg_matches(rx, 0x161U, 1U, 32U) &&
-         (GET_BYTES_LE(tx, 16, 4) == GET_BYTES_LE(rx, 16, 4)) && (GET_BYTES_LE(tx, 20, 2) == GET_BYTES_LE(rx, 20, 2));
+static void hyundai_canfd_set_checksum(CANPacket_t *msg) {
+  const uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
+  msg->data[0] = crc & 0xFFU;
+  msg->data[1] = (crc >> 8) & 0xFFU;
+}
+
+// Repeat the car's message with only the masked bits of one byte taken from the host.
+static void hyundai_canfd_repeat(CANPacket_t *tx, const CANPacket_t *rx, int byte, uint8_t mask) {
+  const uint8_t bits = tx->data[byte] & mask;
+  const int len = GET_LEN(rx);
+  for (int i = 3; i < len; i++) {
+    tx->data[i] = rx->data[i];
+  }
+  tx->data[2] = rx->data[2] + 1U;
+  tx->data[byte] = (rx->data[byte] & (uint8_t)(~mask)) | bits;
+  hyundai_canfd_set_checksum(tx);
+}
+
+static bool hyundai_canfd_tx_after_rx(CANPacket_t *tx, const CANPacket_t *rx) {
+  bool ret = false;
+  if (hyundai_canfd_lka_steering && hyundai_canfd_ccnc) {
+    if (msg_matches(tx, 0x161U, 1U, 32U) && msg_matches(rx, 0x161U, 1U, 32U)) {
+      // Cover the ADAS ECU's cluster message as soon as it is received, keeping its current alerts and sounds.
+      for (int i = 16; i < 22; i++) {
+        tx->data[i] = rx->data[i];
+      }
+      hyundai_canfd_set_checksum(tx);
+      ret = true;
+    } else if (!hyundai_longitudinal && msg_matches(tx, 0x1EAU, 1U, 32U) && msg_matches(rx, 0x1EAU, 1U, 32U)) {
+      // blinker request
+      hyundai_canfd_repeat(tx, rx, 3, 0x60U);
+      ret = true;
+    } else if (!hyundai_longitudinal && msg_matches(tx, 0x10BU, 1U, 16U) && msg_matches(rx, 0x10BU, 1U, 16U)) {
+      // cruise buttons, the driver's own press has priority
+      hyundai_canfd_repeat(tx, rx, 10, (rx->data[10] == 0U) ? 0x07U : 0x00U);
+      ret = true;
+    } else {
+      ret = false;
+    }
+  }
+  return ret;
 }
 
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
@@ -329,6 +365,13 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // blinker request, one side at a time
+  if ((msg->addr == 0x1EAU) && hyundai_canfd_ccnc && !hyundai_longitudinal) {
+    if (!controls_allowed || ((msg->data[3] & 0x60U) == 0x60U)) {
+      tx = false;
+    }
+  }
+
   if (msg->addr == 0x10BU) {
     const int button = msg->data[10];
     const bool allowed = hyundai_canfd_alt_buttons && controls_allowed && cruise_engaged_prev && !hyundai_longitudinal &&
@@ -397,6 +440,7 @@ static safety_config hyundai_canfd_init(uint16_t param) {
 
 #define HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS \
     {0x161, 1, 32, .check_relay = false},  /* CCNC_0x161 */ \
+    {0x1EA, 1, 32, .check_relay = false},  /* ADRV_0x1ea, blinker request */ \
     {0x10B, 1, 16, .check_relay = false},  /* LFA_BUTTON_ALT, cruise buttons */
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEERING_CCNC_MSGS[] = {

@@ -269,6 +269,8 @@ class CarInterface(CarInterfaceBase):
 
   @staticmethod
   def get_params_adjust_set_speed(CP):
+    if CP.exFlags & HyundaiExFlags.CANFD_BUTTONS_0x10B:
+      return [45], [20]
     if CP.flags & HyundaiFlags.CANFD:
       return [16], [20]
     return [16, 20], [12, 14, 16, 18]

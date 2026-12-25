@@ -59,6 +59,8 @@ class SpeedController:
     self.driver_btn_timer = 0
     self.follow_set_speed = True
     self.btn_set_speed = 0
+    self.single_btn_msg = False
+    self.btn_sent = False
 
     self.params = Params()
     self.read_param()
@@ -99,6 +101,7 @@ class SpeedController:
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
+    self.v_cruise_kph_resume = 0
 
     #if self.params.get_bool('SendCarParamLogs'):
     #  threading.Thread(target=self._upload_log_thread, daemon=True).start()
@@ -138,6 +141,7 @@ class SpeedController:
     self.wait_timer = 0
     self.alive_timer = 0
     self.btn = Buttons.NONE
+    self.btn_set_speed = 0
     self.target_speed = 0.
 
     self.max_speed_clu = 0.
@@ -253,7 +257,7 @@ class SpeedController:
 
         a_y_max = 2.975 - v_ego * 0.0375  # ~1.85 @ 75mph, ~2.6 @ 25mph
         v_curvature = np.sqrt(a_y_max / np.clip(np.abs(curv), 1e-4, None))
-        model_speed = np.mean(v_curvature) * 0.8
+        model_speed = np.mean(v_curvature) * 0.83
 
         if model_speed < v_ego:
           self.curve_speed_ms = float(max(model_speed, MIN_CURVE_SPEED))
@@ -325,7 +329,8 @@ class SpeedController:
         self.ecan_error_base = errors
       elif errors - self.ecan_error_base >= ECAN_ERROR_LIMIT and not self.CI.CS.ecan_fault:
         self.CI.CS.ecan_fault = True
-        carlog.error(f"E-CAN errors, stopped sending 0x161 and 0x10b: {self.ecan_error_base} -> {errors}")
+        self.btn_sent = False
+        carlog.error(f"E-CAN errors, stopped sending 0x161, 0x1ea and 0x10b: {self.ecan_error_base} -> {errors}")
 
   def _follow_driver_set_speed(self, CS, v_cruise_kph):
     set_speed_kph = CS.cruiseState.speed * CV.MS_TO_KPH
@@ -355,6 +360,11 @@ class SpeedController:
       else:
         v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
     else:
+      # A resumed stock cruise continues with the set speed lowered here, so keep the driver's own until SET is pressed.
+      if self.prev_cruise_enabled:
+        self.v_cruise_kph_resume = v_cruise_kph if self.btn_sent else 0
+      if self.hyundai and Buttons.SET_DECEL in self.CI.CS.cruise_buttons:
+        self.v_cruise_kph_resume = 0
       v_cruise_kph = V_CRUISE_UNSET
       self.button_count = 0
       self.long_pressed = False
@@ -369,6 +379,9 @@ class SpeedController:
           v_cruise_kph = self._initialize_v_cruise(CS)
         else:
           v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+          if self.hyundai and not self.long_control and self.kph_to_clu(v_cruise_kph) < self.kph_to_clu(self.v_cruise_kph_resume):
+            v_cruise_kph = self.v_cruise_kph_resume
+            self.follow_set_speed = False
 
     self.real_set_speed_kph = v_cruise_kph
 
@@ -414,20 +427,23 @@ class SpeedController:
     if self.wait_timer > 0:
       self.wait_timer -= 1
     elif ascc_enabled and CS.vEgo > 0.1:
-      current_set_speed_clu = int(round(CS.cruiseState.speed * self.speed_conv_to_clu))
       if self.alive_timer == 0:
+        current_set_speed_clu = int(round(CS.cruiseState.speed * self.speed_conv_to_clu))
+        if self.buttons_0x10b and self.btn_set_speed > 0 and abs(current_set_speed_clu - self.btn_set_speed) > 1:
+          self.single_btn_msg = True  # the car counted one press more than once
         self.btn = self._get_button(current_set_speed_clu)
-        self.btn_set_speed = current_set_speed_clu
+        self.btn_set_speed = current_set_speed_clu if self.btn != Buttons.NONE else 0
         self.alive_count = self.get_alive_count()
 
       if self.btn != Buttons.NONE:
         can = self.CI.create_buttons(self.btn)
         if can is not None:
           can_sends.append(can)
+          self.btn_sent = True
 
         self.alive_timer += 1
 
-        if self.alive_timer >= self.alive_count or (self.buttons_0x10b and current_set_speed_clu != self.btn_set_speed):
+        if self.alive_timer >= self.alive_count or (self.single_btn_msg and can is not None):
           self.alive_timer = 0
           self.wait_timer = self.get_wait_count()
           self.btn = Buttons.NONE

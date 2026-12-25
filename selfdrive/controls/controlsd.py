@@ -112,6 +112,7 @@ class Controls:
     if model_v2.meta.laneChangeState != LaneChangeState.off:
       CC.leftBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.left
       CC.rightBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.right
+    CC.laneChanging = model_v2.meta.laneChangeState == LaneChangeState.laneChangeStarting
 
     if not CC.latActive:
       self.LaC.reset()

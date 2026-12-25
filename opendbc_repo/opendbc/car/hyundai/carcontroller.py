@@ -408,6 +408,13 @@ class CarController(CarControllerBase):
         can_sends.append(self.create_ccnc_lka_msg(CS, CC))
         CS.ecan_tx = True
 
+    # keep the blinker on until the lane change is done, like the ADAS ECU does for its own lane changes
+    CS.lca_blinker = self.CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING and not CS.ecan_fault and CC.latActive and CC.laneChanging and \
+                     not (CS.out.rightBlinker if CC.leftBlinker else CS.out.leftBlinker)
+    if CS.lca_blinker and CS.stock_0x1ea_updated:
+      can_sends.append(hyundaicanfd.create_lca_blinker(self.packer, self.CAN, CC.leftBlinker, CC.rightBlinker))
+      CS.ecan_tx = True
+
     # blinkers
     if lka_steering and self.CP.flags & HyundaiFlags.ENABLE_BLINKERS:
       can_sends.extend(hyundaicanfd.create_spas_messages(self.packer, self.CAN, CC.leftBlinker, CC.rightBlinker))
@@ -460,11 +467,17 @@ class CarController(CarControllerBase):
     if abs(error) > 0.7:
       self.ccnc_curvature += 1 if error > 0 else -1
 
-    fast = CS.out.vEgo >= CCNC_LCA_MIN_SPEED
-    lca_available = (fast and not CS.out.leftBlindspot, fast and not CS.out.rightBlindspot)
+    if CS.stock_0x161["HDA_ICON"] == 2 and CS.stock_0x161["LCA_LEFT_ICON"] == 2:
+      lca_available = [state != 3 for state in CS.stock_lca_states]
+    else:
+      lca_available = [CS.out.vEgo >= CCNC_LCA_MIN_SPEED] * 2
+    blindspots = (CS.out.leftBlindspot, CS.out.rightBlindspot)
+    lca_available = [a and not b for a, b in zip(lca_available, blindspots, strict=True)]
+    lca_left = CC.leftBlinker and (CC.laneChanging or lca_available[0])
+    lca_right = CC.rightBlinker and (CC.laneChanging or lca_available[1])
     blink_on = self.frame % CCNC_LCA_BLINK_FRAMES < CCNC_LCA_BLINK_ON_FRAMES
     return hyundaicanfd.create_ccnc_lka_0x161(self.packer, self.CAN, CS.stock_0x161, dashed, self.ccnc_curvature, lca_available,
-                                              CC.leftBlinker, CC.rightBlinker, blink_on)
+                                              lca_left, lca_right, blink_on)
 
   def create_ccnc_msgs(self, set_speed_in_units, hud_control, CS, CC):
     # Adapted from sunnypilot's CcncCarController.update for ccNC clusters with LFA steering and camera SCC.

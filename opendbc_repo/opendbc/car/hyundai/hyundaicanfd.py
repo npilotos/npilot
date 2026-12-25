@@ -402,6 +402,15 @@ def create_ccnc_lka_0x161(packer, CAN, msg_161, dashed, curvature, lca_available
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
 
 
+def create_lca_blinker(packer, CAN, left, right):
+  # the panda adds this request to the next stock message
+  values = {
+    "LCA_LEFT_BLINKER": left,
+    "LCA_RIGHT_BLINKER": right,
+  }
+  return packer.make_can_msg("ADRV_0x1ea", CAN.ECAN, values)
+
+
 def create_buttons_0x10b(packer, CAN, msg, button):
   values = copy.copy(msg)
   values["COUNTER_ALT"] = (msg["COUNTER_ALT"] + 1) % 256

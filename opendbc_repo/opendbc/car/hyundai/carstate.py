@@ -17,6 +17,7 @@ ButtonType = structs.CarState.ButtonEvent.Type
 PREV_BUTTON_SAMPLES = 8
 CLUSTER_SAMPLE_RATE = 20  # frames
 STANDSTILL_THRESHOLD = 12 * 0.03125
+LCA_BLINKER_END_FRAMES = 200
 
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
 ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
@@ -79,6 +80,9 @@ class CarState(CarStateBase):
     self.stock_steering = False
 
     self.stock_0x161 = None
+    self.stock_0x1ea_updated = False
+    self.lca_blinker = False
+    self.lca_blinker_frames = 0
     self.stock_0x10b = None
     self.ecan_tx = False
     self.ecan_fault = False
@@ -361,9 +365,18 @@ class CarState(CarStateBase):
       left_blinker_sig, right_blinker_sig = "LEFT_LAMP_ALT", "RIGHT_LAMP_ALT"
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, cp.vl[blinkers_msg][left_blinker_sig],
                                                                       cp.vl[blinkers_msg][right_blinker_sig])
+    # The lamp stays on for a moment after the blinker request ends. It isn't the driver asking for another lane change.
+    if self.lca_blinker or (self.lca_blinker_frames and any(cp.vl["ADRV_0x1ea"][s] for s in ("LCA_LEFT_BLINKER", "LCA_RIGHT_BLINKER"))):
+      self.lca_blinker_frames = LCA_BLINKER_END_FRAMES
+    elif self.lca_blinker_frames:
+      self.lca_blinker_frames -= 1
+    if self.lca_blinker_frames and not self.lca_blinker:
+      ret.leftBlinker = ret.rightBlinker = False
     if self.CP.flags & HyundaiFlags.HAS_BSM:
-      ret.leftBlindspot = cp.vl["BLINDSPOTS_REAR_CORNERS"]["FL_INDICATOR"] != 0
-      ret.rightBlindspot = cp.vl["BLINDSPOTS_REAR_CORNERS"]["FR_INDICATOR"] != 0
+      bsm = cp.vl["BLINDSPOTS_REAR_CORNERS"]
+      alt = self.CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING
+      ret.leftBlindspot = bsm["FL_INDICATOR"] != 0 or bool(alt and bsm["FL_INDICATOR_ALT"])
+      ret.rightBlindspot = bsm["FR_INDICATOR"] != 0 or bool(alt and bsm["FR_INDICATOR_ALT"])
 
     # cruise state
     # CAN FD cars enable on main button press, set available if no TCS faults preventing engagement
@@ -461,6 +474,8 @@ class CarState(CarStateBase):
 
     if self.CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING:
       self.stock_0x161 = copy.copy(cp.vl["CCNC_0x161"]) if cp.vl_all["CCNC_0x161"]["COUNTER"] else None
+      self.stock_0x1ea_updated = len(cp.vl_all["ADRV_0x1ea"]["COUNTER"]) > 0
+      self.stock_lca_states = [cp.vl["ADRV_0x1ea"][s] for s in ("LCA_LEFT_STATE", "LCA_RIGHT_STATE")]
 
     self.stock_steering = False
     if self.CP.sccBus == 2 and self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
@@ -513,7 +528,7 @@ class CarState(CarStateBase):
       ("TPMS", math.nan),
     ]
     if CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING:
-      msgs.append(("CCNC_0x161", math.nan))
+      msgs += [("CCNC_0x161", math.nan), ("ADRV_0x1ea", math.nan)]
     if CP.exFlags & HyundaiExFlags.CANFD_BUTTONS_0x10B:
       msgs.append(("LFA_BUTTON_ALT", math.nan))
     counter_steps = {}

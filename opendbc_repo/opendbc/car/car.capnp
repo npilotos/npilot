@@ -395,6 +395,7 @@ struct CarControl {
   hudControl @5 :HUDControl;
 
   steerRatio @19 :Float32;
+  laneChanging @20 :Bool;  # moving to the next lane
 
   struct Actuators {
     # lateral commands, mutually exclusive
