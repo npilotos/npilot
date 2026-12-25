@@ -78,6 +78,11 @@ class CarState(CarStateBase):
     self.ccnc_mdps = {}
     self.stock_steering = False
 
+    self.stock_0x161 = None
+    self.stock_0x10b = None
+    self.ecan_tx = False
+    self.ecan_fault = False
+
   def lat_main_inputs(self, ret: structs.CarState) -> tuple[bool | None, bool]:
     if self.CP.flags & HyundaiFlags.CANFD:
       # On CAN FD, only the LFA button toggles steering. There is no main signal.
@@ -291,6 +296,15 @@ class CarState(CarStateBase):
 
     return ret
 
+  def update_buttons_0x10b(self, cp):
+    msg, msgs = cp.vl["LFA_BUTTON_ALT"], cp.vl_all["LFA_BUTTON_ALT"]
+    if any(msgs["CRUISE_BUTTONS"]) or any(msgs["ADAPTIVE_CRUISE_MAIN_BTN"]):
+      self.cruise_btns_msg_canfd = "LFA_BUTTON_ALT"
+
+    pressed = any(msg[s] for s in ("CRUISE_BUTTONS", "ADAPTIVE_CRUISE_MAIN_BTN", "NEW_SIGNAL_1", "LFA_BTN"))
+    ready = self.cruise_btns_msg_canfd == "LFA_BUTTON_ALT" and msgs["COUNTER_ALT"] and not pressed
+    self.stock_0x10b = copy.copy(msg) if ready else None
+
   def update_canfd(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
     cp_cam = can_parsers[Bus.cam]
@@ -387,13 +401,16 @@ class CarState(CarStateBase):
     prev_cruise_buttons = self.cruise_buttons[-1]
     prev_main_buttons = self.main_buttons[-1]
     prev_lda_button = self.lda_button
+    if self.CP.exFlags & HyundaiExFlags.CANFD_BUTTONS_0x10B:
+      self.update_buttons_0x10b(cp)
     self.cruise_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["CRUISE_BUTTONS"])
     self.main_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["ADAPTIVE_CRUISE_MAIN_BTN"])
-    if self.CP.flags & HyundaiFlags.CANFD_ALT_LFA_BUTTON:
+    if self.CP.flags & HyundaiFlags.CANFD_ALT_LFA_BUTTON or self.cruise_btns_msg_canfd == "LFA_BUTTON_ALT":
       self.lda_button = cp.vl["LFA_BUTTON_ALT"]["LFA_BTN"]
     else:
       self.lda_button = cp.vl[self.cruise_btns_msg_canfd]["LDA_BTN"]
-    self.buttons_counter = cp.vl[self.cruise_btns_msg_canfd]["COUNTER"]
+    if self.cruise_btns_msg_canfd != "LFA_BUTTON_ALT":
+      self.buttons_counter = cp.vl[self.cruise_btns_msg_canfd]["COUNTER"]
     ret.accFaulted = cp.vl["TCS"]["ACCEnable"] != 0  # 0 ACC CONTROL ENABLED, 1-3 ACC CONTROL DISABLED
 
     if self.CP.flags & HyundaiFlags.CANFD_LKA_STEERING:
@@ -441,6 +458,9 @@ class CarState(CarStateBase):
       self.ccnc_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
       self.ccnc_162 = copy.copy(cp_cam.vl["CCNC_0x162"])
       self.ccnc_mdps = copy.copy(cp.vl["MDPS"])
+
+    if self.CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING:
+      self.stock_0x161 = copy.copy(cp.vl["CCNC_0x161"]) if cp.vl_all["CCNC_0x161"]["COUNTER"] else None
 
     self.stock_steering = False
     if self.CP.sccBus == 2 and self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
@@ -492,6 +512,10 @@ class CarState(CarStateBase):
       ("ESP_STATUS", math.nan),
       ("TPMS", math.nan),
     ]
+    if CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING:
+      msgs.append(("CCNC_0x161", math.nan))
+    if CP.exFlags & HyundaiExFlags.CANFD_BUTTONS_0x10B:
+      msgs.append(("LFA_BUTTON_ALT", math.nan))
     counter_steps = {}
     if CP.flags & HyundaiFlags.CANFD_ACCEL_COUNTER_STEP_2:
       counter_steps = {"ACCELERATOR": 2, "MANUAL_SPEED_LIMIT_ASSIST": 2}

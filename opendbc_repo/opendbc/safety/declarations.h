@@ -232,6 +232,7 @@ typedef struct {
   get_counter_t get_counter;
   get_quality_flag_valid_t get_quality_flag_valid;
   bool (*rx_before_fwd)(const CANPacket_t *msg);
+  bool (*tx_after_rx)(const CANPacket_t *tx, const CANPacket_t *rx);
 } safety_hooks;
 
 bool safety_rx_hook(const CANPacket_t *msg);

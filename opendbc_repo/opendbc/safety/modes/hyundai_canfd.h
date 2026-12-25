@@ -208,6 +208,13 @@ static bool hyundai_canfd_rx_before_fwd(const CANPacket_t *msg) {
   return hyundai_canfd_angle_steering && hyundai_canfd_bus2_long() && msg_matches(msg, 0xCBU, 2U, 24U);
 }
 
+static bool hyundai_canfd_tx_after_rx(const CANPacket_t *tx, const CANPacket_t *rx) {
+  // Cover the ADAS ECU's cluster message as soon as it is received, except when its alerts or sounds just changed.
+  return hyundai_canfd_lka_steering && hyundai_canfd_ccnc &&
+         msg_matches(tx, 0x161U, 1U, 32U) && msg_matches(rx, 0x161U, 1U, 32U) &&
+         (GET_BYTES_LE(tx, 16, 4) == GET_BYTES_LE(rx, 16, 4)) && (GET_BYTES_LE(tx, 20, 2) == GET_BYTES_LE(rx, 20, 2));
+}
+
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits HYUNDAI_CANFD_STEERING_LIMITS = {
     .max_torque = 270,
@@ -322,6 +329,15 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  if (msg->addr == 0x10BU) {
+    const int button = msg->data[10];
+    const bool allowed = hyundai_canfd_alt_buttons && controls_allowed && cruise_engaged_prev && !hyundai_longitudinal &&
+                         ((button == HYUNDAI_BTN_RESUME) || (button == HYUNDAI_BTN_SET));
+    if (!allowed) {
+      tx = false;
+    }
+  }
+
   // UDS: only tester present ("\x02\x3E\x80\x00\x00\x00\x00\x00") allowed on diagnostics address
   if (((msg->addr == 0x730U) && hyundai_canfd_lka_steering) || ((msg->addr == 0x7D0U) && !hyundai_camera_scc)) {
     if ((GET_BYTES_LE(msg, 0, 4) != 0x00803E02U) || (GET_BYTES_LE(msg, 4, 4) != 0x0U)) {
@@ -377,6 +393,20 @@ static safety_config hyundai_canfd_init(uint16_t param) {
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEERING_ALT_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(0, 1)
+  };
+
+#define HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS \
+    {0x161, 1, 32, .check_relay = false},  /* CCNC_0x161 */ \
+    {0x10B, 1, 16, .check_relay = false},  /* LFA_BUTTON_ALT, cruise buttons */
+
+  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_CCNC_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEERING_COMMON_TX_MSGS(0, 1)
+    HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS
+  };
+
+  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(0, 1)
+    HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS
   };
 
 #define HYUNDAI_CANFD_LKA_LONG_COMMON_TX_MSGS \
@@ -546,7 +576,11 @@ static safety_config hyundai_canfd_init(uint16_t param) {
         SET_RX_CHECKS(hyundai_canfd_lka_steering_rx_checks, ret);
       }
 
-      if (hyundai_canfd_lka_steering_alt) {
+      if (hyundai_canfd_lka_steering_alt && hyundai_canfd_ccnc) {
+        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_MSGS, ret);
+      } else if (hyundai_canfd_ccnc) {
+        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_CCNC_MSGS, ret);
+      } else if (hyundai_canfd_lka_steering_alt) {
         SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_ALT_TX_MSGS, ret);
       } else {
         SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_TX_MSGS, ret);
@@ -642,6 +676,7 @@ const safety_hooks hyundai_canfd_hooks = {
   .tx = hyundai_canfd_tx_hook,
   .fwd = hyundai_canfd_fwd_hook,
   .rx_before_fwd = hyundai_canfd_rx_before_fwd,
+  .tx_after_rx = hyundai_canfd_tx_after_rx,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,

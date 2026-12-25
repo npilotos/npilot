@@ -1,4 +1,5 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
+from opendbc.car.hyundai import hyundaicanfd
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, \
   CANFD_UNSUPPORTED_LONGITUDINAL_CAR, \
@@ -127,6 +128,10 @@ class CarInterface(CarInterfaceBase):
     if ret.flags & HyundaiFlags.CANFD:
       if 0x1e5 in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HAS_BSM.value
+      if lka_steering and not ret.openpilotLongitudinalControl and 0x161 in fingerprint[CAN.ECAN] and 0x162 in fingerprint[CAN.ECAN]:
+        ret.exFlags |= HyundaiExFlags.CCNC_LKA_STEERING.value
+        if ret.flags & HyundaiFlags.CANFD_ALT_BUTTONS and 0x10b in fingerprint[CAN.ECAN]:
+          ret.exFlags |= HyundaiExFlags.CANFD_BUTTONS_0x10B.value
     else:
       # On classic CAN, use bus 2 for both factory camera SCC and rewired SCC.
       scc_on_bus2 = Params().get_bool('SccOnBus2')
@@ -155,7 +160,7 @@ class CarInterface(CarInterfaceBase):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_ANGLE_STEERING.value
       if ret.flags & HyundaiFlags.CANFD_CAMERA_SCC:
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CAMERA_SCC.value
-      if ret.exFlags & (HyundaiExFlags.CCNC | HyundaiExFlags.CCNC_LKA_ALT_BUTTONS):
+      if ret.exFlags & (HyundaiExFlags.CCNC | HyundaiExFlags.CCNC_LKA_ALT_BUTTONS | HyundaiExFlags.CCNC_LKA_STEERING):
         ret.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.CANFD_CCNC.value
 
       if 0x60 in fingerprint[CAN.ECAN]:
@@ -272,7 +277,7 @@ class CarInterface(CarInterfaceBase):
     if self.CP.flags & HyundaiFlags.CANFD:
       # The car already sends CRUISE_BUTTONS_ALT (0x1aa) on E-CAN. Sending it too caused repeated bus-off events on the Ioniq 6 facelift.
       if self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
-        return None
+        return self.create_buttons_0x10b(button)
       return self.create_buttons_can_fd(button)
     else:
       return self.create_buttons_can(button)
@@ -285,6 +290,12 @@ class CarInterface(CarInterfaceBase):
     values["CF_Clu_CruiseSwState"] = button
     values["CF_Clu_AliveCnt1"] = (values["CF_Clu_AliveCnt1"] + 1) % 0x10
     return self.CC.packer.make_can_msg("CLU11", self.CP.sccBus, values)
+
+  def create_buttons_0x10b(self, button):
+    if self.CS.stock_0x10b is None or self.CS.ecan_fault:
+      return None
+    self.CS.ecan_tx = True
+    return hyundaicanfd.create_buttons_0x10b(self.CC.packer, self.CC.CAN, self.CS.stock_0x10b, button)
 
   def create_buttons_can_fd(self, button):
     values = {

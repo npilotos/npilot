@@ -303,6 +303,7 @@ CCNC_STOP_DISTANCE_BP = [0.0, 5.0]  # m/s
 CCNC_STOP_DISTANCE_V = [3.5, 6.0]  # m
 CCNC_T_FOLLOW = {1: 1.25, 2: 1.45, 3: 1.75}  # s
 CCNC_TARGET_DISTANCE_MAX = 204.6  # m
+CCNC_LANE_LINES = {(False, False): 2, (False, True): 6, (True, False): 8, (True, True): 10}  # (dashed, green)
 
 # These legacy MDPS names in the npilot DBC share bits with the official signals. Send only the official values.
 CCNC_MDPS_OVERLAPPED_SIGNALS = ("LKA_ACTIVE", "LKA_FAULT", "LKA_ANGLE_ACTIVE", "LKA_ANGLE_FAULT")
@@ -371,6 +372,41 @@ def create_ccnc_0x161(packer, CAN, frame, msg_161, enabled, lat_active, long_ena
     })
 
   return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
+
+
+def create_ccnc_lka_0x161(packer, CAN, msg_161, dashed, curvature, lca_available, lca_left, lca_right, blink_on):
+  changing = lca_left or lca_right
+  if changing:
+    green = (blink_on, blink_on)
+    icon = 2 if blink_on else 0
+  else:
+    green = [a and d for a, d in zip(lca_available, dashed, strict=True)]
+    icon = 2 if any(lca_available) else 0
+  left_line, right_line = (CCNC_LANE_LINES[line] for line in zip(dashed, green, strict=True))
+
+  values = copy.copy(msg_161)
+  values.update({
+    "COUNTER": (msg_161["COUNTER"] + 2) % 256,  # the panda sends this right after the next stock message
+    "LFA_ICON": 2,
+    "LANELINE_LEFT": left_line,
+    "LANELINE_RIGHT": right_line,
+    "CENTERLINE": 0 if changing else 1,
+    "LANELINE_CURVATURE": 15 + curvature if curvature >= 0 else -curvature - 2,
+    "LCA_LEFT_ICON": icon,
+    "LCA_RIGHT_ICON": icon,
+    "LCA_LEFT_ARROW": 2 if lca_left else 0,
+    "LCA_RIGHT_ARROW": 2 if lca_right else 0,
+    "LANE_LEFT": 1 if lca_left else 0,
+    "LANE_RIGHT": 1 if lca_right else 0,
+  })
+  return packer.make_can_msg("CCNC_0x161", CAN.ECAN, values)
+
+
+def create_buttons_0x10b(packer, CAN, msg, button):
+  values = copy.copy(msg)
+  values["COUNTER_ALT"] = (msg["COUNTER_ALT"] + 1) % 256
+  values["CRUISE_BUTTONS"] = button
+  return packer.make_can_msg("LFA_BUTTON_ALT", CAN.ECAN, values)
 
 
 def create_ccnc_0x162(packer, CAN, msg_162, enabled, long_enabled, main_cruise_enabled, gas_override, lead_visible, lead_distance):

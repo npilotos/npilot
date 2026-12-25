@@ -18,7 +18,8 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_
   V_CRUISE_UNSET, V_CRUISE_INITIAL
 from openpilot.selfdrive.controls.neokii.cruise_state_manager import CruiseStateManager, V_CRUISE_DELTA_KM, V_CRUISE_DELTA_MI, \
   V_CRUISE_MIN_CRUISE_STATE
-from opendbc.car.hyundai.values import Buttons
+from opendbc.car.carlog import carlog
+from opendbc.car.hyundai.values import Buttons, HyundaiExFlags
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.neokii.navi_controller import SpeedLimiter
 from openpilot.selfdrive.controls.ntune import ntune_scc_get
@@ -34,6 +35,9 @@ CURVE_MAX_LOOKAHEAD_T = 5.0
 CURVE_VALID_IDXS = [i for i, t in enumerate(ModelConstants.T_IDXS) if CURVE_MIN_LOOKAHEAD_T <= t <= CURVE_MAX_LOOKAHEAD_T]
 MIN_CURVE_SPEED = 32. * CV.KPH_TO_MS
 
+DRIVER_BTN_FRAMES = 30
+ECAN_ERROR_LIMIT = 10
+
 EventName = log.OnroadEvent.EventName
 ButtonType = car.CarState.ButtonEvent.Type
 
@@ -48,6 +52,13 @@ class SpeedController:
     self.long_control = CP.openpilotLongitudinalControl
     # Only Hyundai/Kia supports button transmission, the cruise_buttons deque and CruiseStateManager.
     self.hyundai = CP.brand == 'hyundai'
+
+    self.ecan_spoof = self.hyundai and bool(CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING)
+    self.buttons_0x10b = self.hyundai and bool(CP.exFlags & HyundaiExFlags.CANFD_BUTTONS_0x10B)
+    self.ecan_error_base = 0
+    self.driver_btn_timer = 0
+    self.follow_set_speed = True
+    self.btn_set_speed = 0
 
     self.params = Params()
     self.read_param()
@@ -307,7 +318,29 @@ class SpeedController:
     self.v_cruise_cluster_kph = self.v_cruise_kph
     return self.v_cruise_kph
 
+  def _check_ecan(self, sm):
+    if len(sm['pandaStates']):
+      errors = sm['pandaStates'][-1].canState1.totalErrorCnt
+      if not self.CI.CS.ecan_tx:
+        self.ecan_error_base = errors
+      elif errors - self.ecan_error_base >= ECAN_ERROR_LIMIT and not self.CI.CS.ecan_fault:
+        self.CI.CS.ecan_fault = True
+        carlog.error(f"E-CAN errors, stopped sending 0x161 and 0x10b: {self.ecan_error_base} -> {errors}")
+
+  def _follow_driver_set_speed(self, CS, v_cruise_kph):
+    set_speed_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+    if self.CI.CS.cruise_buttons[-1] != Buttons.NONE:
+      self.driver_btn_timer = DRIVER_BTN_FRAMES
+    elif self.driver_btn_timer > 0:
+      self.driver_btn_timer -= 1
+    else:
+      self.follow_set_speed = self.kph_to_clu(v_cruise_kph) == self.kph_to_clu(set_speed_kph)
+    return round(set_speed_kph if self.driver_btn_timer > 0 and self.follow_set_speed else v_cruise_kph, 2)
+
   def update_v_cruise(self, CS, sm, enabled):
+
+    if self.ecan_spoof:
+      self._check_ecan(sm)
 
     self.v_cruise_kph_last = self.v_cruise_kph
     v_cruise_kph = self.v_cruise_kph
@@ -317,12 +350,16 @@ class SpeedController:
     if CS.cruiseState.enabled:
       if manage_button:
         v_cruise_kph = self._update_cruise_button(v_cruise_kph, CS.buttonEvents, enabled, self.is_metric)
+        if self.buttons_0x10b:
+          v_cruise_kph = self._follow_driver_set_speed(CS, v_cruise_kph)
       else:
         v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
     else:
       v_cruise_kph = V_CRUISE_UNSET
       self.button_count = 0
       self.long_pressed = False
+      self.driver_btn_timer = 0
+      self.follow_set_speed = True
 
     if self.prev_cruise_enabled != CS.cruiseState.enabled:
       self.prev_cruise_enabled = CS.cruiseState.enabled
@@ -377,9 +414,10 @@ class SpeedController:
     if self.wait_timer > 0:
       self.wait_timer -= 1
     elif ascc_enabled and CS.vEgo > 0.1:
+      current_set_speed_clu = int(round(CS.cruiseState.speed * self.speed_conv_to_clu))
       if self.alive_timer == 0:
-        current_set_speed_clu = int(round(CS.cruiseState.speed * self.speed_conv_to_clu))
         self.btn = self._get_button(current_set_speed_clu)
+        self.btn_set_speed = current_set_speed_clu
         self.alive_count = self.get_alive_count()
 
       if self.btn != Buttons.NONE:
@@ -389,7 +427,7 @@ class SpeedController:
 
         self.alive_timer += 1
 
-        if self.alive_timer >= self.alive_count:
+        if self.alive_timer >= self.alive_count or (self.buttons_0x10b and current_set_speed_clu != self.btn_set_speed):
           self.alive_timer = 0
           self.wait_timer = self.get_wait_count()
           self.btn = Buttons.NONE

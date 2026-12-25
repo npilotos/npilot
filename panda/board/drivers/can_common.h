@@ -235,9 +235,21 @@ bool can_check_checksum(CANPacket_t *packet) {
   return (calculate_checksum((uint8_t *) packet, CANPACKET_HEAD_SIZE + GET_LEN(packet)) == 0U);
 }
 
+// Message from the host that is sent right after the next matching message from the car
+#define CAN_HELD_TIMEOUT_US 100000U
+static CANPacket_t can_held_msg;
+static bool can_held = false;
+static uint32_t can_held_ts = 0U;
+
 void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
   if (skip_tx_hook || safety_tx_hook(to_push) != 0) {
-    if (bus_number < PANDA_BUS_CNT) {
+    if (!skip_tx_hook && (current_hooks->tx_after_rx != NULL) && current_hooks->tx_after_rx(to_push, to_push)) {
+      ENTER_CRITICAL();
+      can_held_msg = *to_push;
+      can_held_ts = microsecond_timer_get();
+      can_held = true;
+      EXIT_CRITICAL();
+    } else if (bus_number < PANDA_BUS_CNT) {
       // add CAN packet to send queue
       tx_buffer_overflow += can_push(can_queues[bus_number], to_push) ? 0U : 1U;
       process_can(CAN_NUM_FROM_BUS_NUM(bus_number));
@@ -251,6 +263,17 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
     can_set_checksum(to_push);
     rx_buffer_overflow += can_push(&can_rx_q, to_push) ? 0U : 1U;
   }
+}
+
+void can_send_held(const CANPacket_t *rx) {
+  ENTER_CRITICAL();
+  if (can_held && (current_hooks->tx_after_rx != NULL) && current_hooks->tx_after_rx(&can_held_msg, rx)) {
+    can_held = false;
+    if (safety_get_ts_elapsed(microsecond_timer_get(), can_held_ts) < CAN_HELD_TIMEOUT_US) {
+      can_send(&can_held_msg, can_held_msg.bus, true);
+    }
+  }
+  EXIT_CRITICAL();
 }
 
 bool is_speed_valid(uint32_t speed, const uint32_t *all_speeds, uint8_t len) {
