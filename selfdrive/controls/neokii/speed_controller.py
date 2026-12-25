@@ -18,7 +18,8 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_
   V_CRUISE_UNSET, V_CRUISE_INITIAL
 from openpilot.selfdrive.controls.neokii.cruise_state_manager import CruiseStateManager, V_CRUISE_DELTA_KM, V_CRUISE_DELTA_MI, \
   V_CRUISE_MIN_CRUISE_STATE
-from opendbc.car.hyundai.values import Buttons
+from opendbc.car.carlog import carlog
+from opendbc.car.hyundai.values import Buttons, HyundaiExFlags
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.neokii.navi_controller import SpeedLimiter
 from openpilot.selfdrive.controls.ntune import ntune_scc_get
@@ -34,6 +35,9 @@ CURVE_MAX_LOOKAHEAD_T = 5.0
 CURVE_VALID_IDXS = [i for i, t in enumerate(ModelConstants.T_IDXS) if CURVE_MIN_LOOKAHEAD_T <= t <= CURVE_MAX_LOOKAHEAD_T]
 MIN_CURVE_SPEED = 32. * CV.KPH_TO_MS
 
+DRIVER_BTN_FRAMES = 30
+ECAN_ERROR_LIMIT = 10
+
 EventName = log.OnroadEvent.EventName
 ButtonType = car.CarState.ButtonEvent.Type
 
@@ -48,6 +52,13 @@ class SpeedController:
     self.long_control = CP.openpilotLongitudinalControl
     # Only Hyundai/Kia supports button transmission, the cruise_buttons deque and CruiseStateManager.
     self.hyundai = CP.brand == 'hyundai'
+
+    self.ecan_spoof = self.hyundai and bool(CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING)
+    self.buttons_0x10b = self.hyundai and bool(CP.exFlags & HyundaiExFlags.CANFD_BUTTONS_0x10B)
+    self.ecan_error_base = 0
+    self.driver_btn_timer = 0
+    self.follow_set_speed = True
+    self.btn_sent = False
 
     self.params = Params()
     self.read_param()
@@ -88,6 +99,8 @@ class SpeedController:
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
+    self.v_cruise_kph_resume = 0
+    self.set_speed_clu_resume = 0
 
     #if self.params.get_bool('SendCarParamLogs'):
     #  threading.Thread(target=self._upload_log_thread, daemon=True).start()
@@ -242,7 +255,7 @@ class SpeedController:
 
         a_y_max = 2.975 - v_ego * 0.0375  # ~1.85 @ 75mph, ~2.6 @ 25mph
         v_curvature = np.sqrt(a_y_max / np.clip(np.abs(curv), 1e-4, None))
-        model_speed = np.mean(v_curvature) * 0.8
+        model_speed = np.mean(v_curvature) * 0.83
 
         if model_speed < v_ego:
           self.curve_speed_ms = float(max(model_speed, MIN_CURVE_SPEED))
@@ -307,7 +320,34 @@ class SpeedController:
     self.v_cruise_cluster_kph = self.v_cruise_kph
     return self.v_cruise_kph
 
+  def _check_ecan(self, sm):
+    if len(sm['pandaStates']):
+      errors = sm['pandaStates'][-1].canState1.totalErrorCnt
+      if not self.CI.CS.ecan_tx:
+        self.ecan_error_base = errors
+      elif errors - self.ecan_error_base >= ECAN_ERROR_LIMIT and not self.CI.CS.ecan_fault:
+        self.CI.CS.ecan_fault = True
+        self.btn_sent = False
+        carlog.error(f"E-CAN errors, stopped sending 0x161, 0x1ea and 0x10b: {self.ecan_error_base} -> {errors}")
+
+  def _follow_driver_set_speed(self, CS, v_cruise_kph):
+    set_speed_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+    # The driver adjusts the set speed shown by the car, only short presses during a limit adjust the one to return to.
+    pressed = any(b.pressed and b.type in (ButtonType.accelCruise, ButtonType.decelCruise) for b in CS.buttonEvents)
+    if self.long_pressed or (pressed and self.cruise_speed_kph >= v_cruise_kph):
+      self.follow_set_speed = True
+    if self.CI.CS.cruise_buttons[-1] != Buttons.NONE:
+      self.driver_btn_timer = DRIVER_BTN_FRAMES
+    elif self.driver_btn_timer > 0:
+      self.driver_btn_timer -= 1
+    else:
+      self.follow_set_speed = self.kph_to_clu(v_cruise_kph) == self.kph_to_clu(set_speed_kph)
+    return round(set_speed_kph if self.driver_btn_timer > 0 and self.follow_set_speed else v_cruise_kph, 2)
+
   def update_v_cruise(self, CS, sm, enabled):
+
+    if self.ecan_spoof:
+      self._check_ecan(sm)
 
     self.v_cruise_kph_last = self.v_cruise_kph
     v_cruise_kph = self.v_cruise_kph
@@ -317,12 +357,27 @@ class SpeedController:
     if CS.cruiseState.enabled:
       if manage_button:
         v_cruise_kph = self._update_cruise_button(v_cruise_kph, CS.buttonEvents, enabled, self.is_metric)
+        if self.buttons_0x10b:
+          v_cruise_kph = self._follow_driver_set_speed(CS, v_cruise_kph)
       else:
         v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
     else:
+      # A resumed stock cruise continues with the set speed lowered here, so keep the driver's own until SET is pressed.
+      if self.prev_cruise_enabled:
+        self.v_cruise_kph_resume = v_cruise_kph if self.btn_sent else 0
+        self.set_speed_clu_resume = self.kph_to_clu(CS.cruiseState.speed * CV.MS_TO_KPH)
+      if self.hyundai and Buttons.SET_DECEL in self.CI.CS.cruise_buttons:
+        self.v_cruise_kph_resume = 0
       v_cruise_kph = V_CRUISE_UNSET
       self.button_count = 0
       self.long_pressed = False
+      self.driver_btn_timer = 0
+      self.follow_set_speed = True
+
+    # A different set speed means a newly set cruise, not a resumed one. The last button press may still change it by one.
+    if (not CS.cruiseState.enabled or not self.prev_cruise_enabled) and \
+       abs(self.kph_to_clu(CS.cruiseState.speed * CV.MS_TO_KPH) - self.set_speed_clu_resume) > 1:
+      self.v_cruise_kph_resume = 0
 
     if self.prev_cruise_enabled != CS.cruiseState.enabled:
       self.prev_cruise_enabled = CS.cruiseState.enabled
@@ -332,6 +387,9 @@ class SpeedController:
           v_cruise_kph = self._initialize_v_cruise(CS)
         else:
           v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+          if self.hyundai and not self.long_control and self.kph_to_clu(v_cruise_kph) < self.kph_to_clu(self.v_cruise_kph_resume):
+            v_cruise_kph = self.v_cruise_kph_resume
+            self.follow_set_speed = False
 
     self.real_set_speed_kph = v_cruise_kph
 
@@ -386,10 +444,12 @@ class SpeedController:
         can = self.CI.create_buttons(self.btn)
         if can is not None:
           can_sends.append(can)
+          self.btn_sent = True
 
         self.alive_timer += 1
 
-        if self.alive_timer >= self.alive_count:
+        # The car's own released messages are in between, so it can count several 0x10b messages as several presses.
+        if self.alive_timer >= self.alive_count or (self.buttons_0x10b and can is not None):
           self.alive_timer = 0
           self.wait_timer = self.get_wait_count()
           self.btn = Buttons.NONE

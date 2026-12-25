@@ -208,6 +208,51 @@ static bool hyundai_canfd_rx_before_fwd(const CANPacket_t *msg) {
   return hyundai_canfd_angle_steering && hyundai_canfd_bus2_long() && msg_matches(msg, 0xCBU, 2U, 24U);
 }
 
+// Repeat the car's message with only the masked bits taken from the host.
+static void hyundai_canfd_repeat(CANPacket_t *tx, const CANPacket_t *rx, const uint8_t *mask) {
+  const int len = GET_LEN(rx);
+  for (int i = 3; i < len; i++) {
+    tx->data[i] = (rx->data[i] & (uint8_t)(~mask[i])) | (tx->data[i] & mask[i]);
+  }
+  tx->data[2] = rx->data[2] + 1U;
+
+  const uint32_t crc = hyundai_common_canfd_compute_checksum(tx);
+  tx->data[0] = crc & 0xFFU;
+  tx->data[1] = (crc >> 8) & 0xFFU;
+}
+
+static bool hyundai_canfd_tx_after_rx(CANPacket_t *tx, const CANPacket_t *rx) {
+  // LKA and LFA icons, lane lines and lane change display
+  static const uint8_t CLUSTER_MASK[32] = {[3] = 0xC0U, [4] = 0x01U, [7] = 0x7EU, [8] = 0x03U, [10] = 0x0FU, [11] = 0x3CU,
+                                           [12] = 0xF0U, [13] = 0x01U, [15] = 0x3FU, [28] = 0xFFU, [29] = 0x0FU};
+  // also the alert, only while it is the first hands on wheel one
+  static const uint8_t CLUSTER_HANDS_ON_MASK[32] = {[3] = 0xC0U, [4] = 0x01U, [7] = 0x7EU, [8] = 0x03U, [10] = 0x0FU, [11] = 0x3CU,
+                                                    [12] = 0xF0U, [13] = 0x01U, [15] = 0x3FU, [16] = 0xC0U, [17] = 0x07U,
+                                                    [28] = 0xFFU, [29] = 0x0FU};
+  static const uint8_t BLINKER_MASK[32] = {[3] = 0x60U};
+  static const uint8_t BUTTON_MASK[16] = {[10] = 0x07U};
+  static const uint8_t DRIVER_BUTTON_MASK[16] = {0U};
+
+  bool ret = false;
+  if (hyundai_canfd_lka_steering && hyundai_canfd_ccnc) {
+    if (msg_matches(tx, 0x161U, 1U, 32U) && msg_matches(rx, 0x161U, 1U, 32U)) {
+      const bool hands_on_alert = ((rx->data[16] & 0xC0U) == 0x40U) && ((rx->data[17] & 0x07U) == 0U);
+      hyundai_canfd_repeat(tx, rx, hands_on_alert ? CLUSTER_HANDS_ON_MASK : CLUSTER_MASK);
+      ret = true;
+    } else if (!hyundai_longitudinal && msg_matches(tx, 0x1EAU, 1U, 32U) && msg_matches(rx, 0x1EAU, 1U, 32U)) {
+      hyundai_canfd_repeat(tx, rx, BLINKER_MASK);
+      ret = true;
+    } else if (!hyundai_longitudinal && msg_matches(tx, 0x10BU, 1U, 16U) && msg_matches(rx, 0x10BU, 1U, 16U)) {
+      // the driver's own press has priority
+      hyundai_canfd_repeat(tx, rx, (rx->data[10] == 0U) ? BUTTON_MASK : DRIVER_BUTTON_MASK);
+      ret = true;
+    } else {
+      ret = false;
+    }
+  }
+  return ret;
+}
+
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits HYUNDAI_CANFD_STEERING_LIMITS = {
     .max_torque = 270,
@@ -322,6 +367,22 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // blinker request, one side at a time
+  if ((msg->addr == 0x1EAU) && hyundai_canfd_ccnc && !hyundai_longitudinal) {
+    if (!controls_allowed || ((msg->data[3] & 0x60U) == 0x60U)) {
+      tx = false;
+    }
+  }
+
+  if (msg->addr == 0x10BU) {
+    const int button = msg->data[10];
+    const bool allowed = hyundai_canfd_alt_buttons && controls_allowed && cruise_engaged_prev && !hyundai_longitudinal &&
+                         ((button == HYUNDAI_BTN_RESUME) || (button == HYUNDAI_BTN_SET));
+    if (!allowed) {
+      tx = false;
+    }
+  }
+
   // UDS: only tester present ("\x02\x3E\x80\x00\x00\x00\x00\x00") allowed on diagnostics address
   if (((msg->addr == 0x730U) && hyundai_canfd_lka_steering) || ((msg->addr == 0x7D0U) && !hyundai_camera_scc)) {
     if ((GET_BYTES_LE(msg, 0, 4) != 0x00803E02U) || (GET_BYTES_LE(msg, 4, 4) != 0x0U)) {
@@ -377,6 +438,21 @@ static safety_config hyundai_canfd_init(uint16_t param) {
 
   static const CanMsg HYUNDAI_CANFD_LKA_STEERING_ALT_TX_MSGS[] = {
     HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(0, 1)
+  };
+
+#define HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS \
+    {0x161, 1, 32, .check_relay = false},  /* CCNC_0x161 */ \
+    {0x1EA, 1, 32, .check_relay = false},  /* ADRV_0x1ea, blinker request */ \
+    {0x10B, 1, 16, .check_relay = false},  /* LFA_BUTTON_ALT, cruise buttons */
+
+  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_CCNC_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEERING_COMMON_TX_MSGS(0, 1)
+    HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS
+  };
+
+  static const CanMsg HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_MSGS[] = {
+    HYUNDAI_CANFD_LKA_STEERING_ALT_COMMON_TX_MSGS(0, 1)
+    HYUNDAI_CANFD_LKA_STEERING_CCNC_TX_MSGS
   };
 
 #define HYUNDAI_CANFD_LKA_LONG_COMMON_TX_MSGS \
@@ -546,7 +622,11 @@ static safety_config hyundai_canfd_init(uint16_t param) {
         SET_RX_CHECKS(hyundai_canfd_lka_steering_rx_checks, ret);
       }
 
-      if (hyundai_canfd_lka_steering_alt) {
+      if (hyundai_canfd_lka_steering_alt && hyundai_canfd_ccnc) {
+        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_ALT_CCNC_MSGS, ret);
+      } else if (hyundai_canfd_ccnc) {
+        SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_CCNC_MSGS, ret);
+      } else if (hyundai_canfd_lka_steering_alt) {
         SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_ALT_TX_MSGS, ret);
       } else {
         SET_TX_MSGS(HYUNDAI_CANFD_LKA_STEERING_TX_MSGS, ret);
@@ -642,6 +722,7 @@ const safety_hooks hyundai_canfd_hooks = {
   .tx = hyundai_canfd_tx_hook,
   .fwd = hyundai_canfd_fwd_hook,
   .rx_before_fwd = hyundai_canfd_rx_before_fwd,
+  .tx_after_rx = hyundai_canfd_tx_after_rx,
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,
