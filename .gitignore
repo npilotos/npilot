@@ -51,8 +51,7 @@ cereal/gen
 cereal/messaging/bridge
 selfdrive/mapd/default_speeds_by_region.json
 system/proclogd/proclogd
-system/npilot/iphone_link
-system/npilot/mac_link
+system/npilot/wired_link
 selfdrive/ui/translations/tmp
 selfdrive/test/longitudinal_maneuvers/out
 selfdrive/car/tests/cars_dump

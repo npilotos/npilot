@@ -2,7 +2,7 @@
 //
 // Plugged into a USB host, a Mac offers an Ethernet function (CDC NCM) without the notification endpoint that this
 // device's kernel driver asks for, so the frames are carried here: between the Mac's bulk endpoints and a TAP interface.
-// To wired_link.py and selfdrive/modeld/remote_model.py it is an Ethernet cable like any other.
+// To wired_link.cc and selfdrive/modeld/remote_model.py it is an Ethernet cable like any other.
 
 #include <arpa/inet.h>
 #include <endian.h>
@@ -15,14 +15,12 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,10 +29,11 @@
 
 #include "common/swaglog.h"
 #include "common/util.h"
+#include "system/npilot/wired_link.h"
 
 namespace {
 
-constexpr char INTERFACE[] = "usb9";  // named as wired_link.py expects, out of the way of the kernel's own
+constexpr char INTERFACE[] = "usb9";  // named as wired_link.cc expects, out of the way of the kernel's own
 constexpr uint16_t APPLE = 0x05ac, FIRST_IPHONE = 0x12a0, LAST_IPHONE = 0x12af;
 constexpr uint8_t GET_NTB_PARAMETERS = 0x80, SET_NTB_INPUT_SIZE = 0x86;
 constexpr uint32_t BLOCK_MAGIC = 0x484d434e, TABLE_MAGIC = 0x304d434e;  // NCMH, NCM0
@@ -55,8 +54,6 @@ struct PacketHeader {
 };
 constexpr int PACKET_HEADER = sizeof(PacketHeader);
 constexpr uint8_t NEEDS_CSUM = 1, GSO_NONE = 0, GSO_TCPV4 = 1, GSO_ECN = 0x80;
-
-ExitHandler do_exit;
 
 void put16(uint8_t *p, uint16_t v) { v = htole16(v); memcpy(p, &v, sizeof(v)); }
 void put32(uint8_t *p, uint32_t v) { v = htole32(v); memcpy(p, &v, sizeof(v)); }
@@ -94,8 +91,8 @@ struct Function {
 
 class Link {
  public:
-  Link(libusb_context *context, libusb_device_handle *handle, const Function &function, int tap, int block_size)
-      : context(context), handle(handle), function(function), tap(tap), block_size(block_size) {}
+  Link(libusb_context *context, libusb_device_handle *handle, const Function &function, int tap, int block_size, const std::atomic<bool> &stop)
+      : context(context), handle(handle), function(function), tap(tap), block_size(block_size), stop(stop) {}
   ~Link();
   void run();
 
@@ -119,6 +116,7 @@ class Link {
   libusb_device_handle *handle;
   Function function;
   int tap, block_size;
+  const std::atomic<bool> &stop;
   uint16_t sequence = 0;
   bool gone = false;
   int in_flight = 0, reading = 0;
@@ -308,7 +306,7 @@ void Link::run() {
   libusb_free_pollfds(list);
 
   std::vector<uint8_t> packet(PACKET_HEADER + ETHERNET + 65536);
-  while (!gone && !do_exit) {
+  while (!gone && !stop) {
     fds[0].events = in_flight < IN_FLIGHT ? POLLIN : 0;
     if (poll(fds.data(), fds.size(), POLL_TIMEOUT) < 0 && errno != EINTR) {
       lost(std::string("poll failed: ") + strerror(errno));
@@ -389,8 +387,9 @@ std::string mac_address(libusb_device_handle *handle, uint8_t index) {
   return std::all_of(text, text + 12, ::isxdigit) ? (const char *)text : "-";
 }
 
-// Run as root, for this kernel lets nobody else have an interface: makes it, up for as long as something holds it, and
-// hands it over the socket that is the standard input
+}  // namespace
+
+// Run as root, for this kernel lets nobody else have an interface: makes it, up for as long as something holds it
 int make_tap(const std::string &address) {
   const int tap = open("/dev/net/tun", O_RDWR | O_CLOEXEC | O_NONBLOCK);
   const int control = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -409,63 +408,10 @@ int make_tap(const std::string &address) {
   request.ifr_flags |= IFF_UP;
   if (ioctl(control, SIOCSIFFLAGS, &request) != 0) return errno;
 
-  char byte = 0;
-  alignas(cmsghdr) char ancillary[CMSG_SPACE(sizeof(int))] = {};
-  iovec io = {&byte, 1};
-  msghdr message = {};
-  message.msg_iov = &io;
-  message.msg_iovlen = 1;
-  message.msg_control = ancillary;
-  message.msg_controllen = sizeof(ancillary);
-  cmsghdr *c = CMSG_FIRSTHDR(&message);
-  c->cmsg_level = SOL_SOCKET;
-  c->cmsg_type = SCM_RIGHTS;
-  c->cmsg_len = CMSG_LEN(sizeof(int));
-  memcpy(CMSG_DATA(c), &tap, sizeof(tap));
-  return sendmsg(STDIN_FILENO, &message, 0) == 1 ? 0 : errno;
+  return hand_over(tap);
 }
 
-int open_tap(const std::string &address, std::string &problem) {
-  const std::string self = std::filesystem::read_symlink("/proc/self/exe").string();
-  int pair[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
-    problem = std::string("no interface: ") + strerror(errno);
-    return -1;
-  }
-  const pid_t pid = fork();
-  if (pid == 0) {
-    dup2(pair[1], STDIN_FILENO);
-    execlp("sudo", "sudo", "-n", self.c_str(), "--tap", address.c_str(), nullptr);
-    _exit(127);
-  }
-  close(pair[1]);
-
-  char byte;
-  alignas(cmsghdr) char ancillary[CMSG_SPACE(sizeof(int))] = {};
-  iovec io = {&byte, 1};
-  msghdr message = {};
-  message.msg_iov = &io;
-  message.msg_iovlen = 1;
-  message.msg_control = ancillary;
-  message.msg_controllen = sizeof(ancillary);
-  ssize_t n;
-  while ((n = recvmsg(pair[0], &message, MSG_CMSG_CLOEXEC)) < 0 && errno == EINTR) {}
-  close(pair[0]);
-  int status = -1;
-  while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-
-  const cmsghdr *c = n == 1 ? CMSG_FIRSTHDR(&message) : nullptr;
-  if (c == nullptr || c->cmsg_type != SCM_RIGHTS) {
-    problem = "no interface: " + (WIFEXITED(status) ? std::string(strerror(WEXITSTATUS(status))) : "status " + std::to_string(status));
-    return -1;
-  }
-  int tap;
-  memcpy(&tap, CMSG_DATA(c), sizeof(tap));
-  return tap;
-}
-
-// why it could not connect, or nothing
-std::string serve() {
+std::string mac_link(const std::atomic<bool> &stop) {
   libusb_context *context = nullptr;
   if (int err = libusb_init(&context); err != 0) return std::string("libusb: ") + libusb_error_name(err);
 
@@ -487,13 +433,15 @@ std::string serve() {
       problem = std::string("claim failed: ") + libusb_error_name(err);
     } else if (block_size < BLOCK_HEADER + TABLE_SIZE + MAX_FRAME) {
       problem = "blocks of " + std::to_string(block_size) + " bytes";
-    } else if (const int tap = open_tap(mac_address(handle, f.mac_string), problem); tap >= 0) {
+    } else if (int tap = -1; (err = run_as_root({"--tap", mac_address(handle, f.mac_string)}, &tap)) != 0) {
+      problem = std::string("no interface: ") + strerror(err);
+    } else {
       LOGW("mac link: connected, usb speed %d", libusb_get_device_speed(libusb_get_device(handle)));
       // looking for a Mac takes longer than others on this core can wait, so only the carrying goes first
       if (util::set_core_affinity({5}) != 0 || util::set_realtime_priority(51) != 0) {
         LOGE("mac link: no realtime priority: %s", strerror(errno));
       }
-      Link(context, handle, f, tap, block_size).run();
+      Link(context, handle, f, tap, block_size, stop).run();
       const sched_param normal = {};
       sched_setscheduler(0, SCHED_OTHER, &normal);
       close(tap);
@@ -503,30 +451,4 @@ std::string serve() {
   }
   libusb_exit(context);
   return problem;
-}
-
-bool mac_plugged() {
-  std::error_code ec;
-  for (const auto &entry : std::filesystem::directory_iterator("/sys/bus/usb/devices", ec)) {
-    const std::string path = entry.path().string();
-    if (util::strip(util::read_file(path + "/idVendor")) == "05ac" && util::read_file(path + "/idProduct").rfind("12a", 0) != 0) return true;
-  }
-  return false;
-}
-
-}  // namespace
-
-int main(int argc, char *argv[]) {
-  if (argc == 3 && std::string(argv[1]) == "--tap") return make_tap(argv[2]);
-
-  std::string reported;
-  while (!do_exit) {
-    if (mac_plugged()) {
-      const std::string problem = serve();
-      if (!problem.empty() && problem != reported) LOGW("mac link: %s", problem.c_str());
-      reported = problem;
-    }
-    if (!do_exit) util::sleep_for(1000);
-  }
-  return 0;
 }
