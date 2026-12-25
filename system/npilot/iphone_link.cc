@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -26,6 +25,7 @@
 #include "common/swaglog.h"
 #include "common/timing.h"
 #include "common/util.h"
+#include "system/npilot/wired_link.h"
 
 namespace {
 
@@ -46,8 +46,6 @@ constexpr uint32_t WINDOW = 1 << 20;
 constexpr unsigned int SEND_TIMEOUT = 1000;  // ms
 constexpr double HANDSHAKE_TIMEOUT = 3.0, CONNECT_TIMEOUT = 2.0, STALL_TIMEOUT = 2.0;
 constexpr int POLL_TIMEOUT = 250;  // ms
-
-ExitHandler do_exit;
 
 double now() { return nanos_since_boot() * 1e-9; }
 
@@ -73,8 +71,8 @@ struct Mux {
 
 class Phone {
  public:
-  Phone(libusb_context *context, libusb_device_handle *handle, const Mux &mux, uint16_t app_port)
-      : context(context), handle(handle), mux(mux), app_port(app_port) {}
+  Phone(libusb_context *context, libusb_device_handle *handle, const Mux &mux, uint16_t app_port, const std::atomic<bool> &stop)
+      : context(context), handle(handle), mux(mux), app_port(app_port), stop(stop) {}
   ~Phone();
   bool start();
   void run();
@@ -103,6 +101,7 @@ class Phone {
   libusb_device_handle *handle;
   Mux mux;
   uint16_t app_port;
+  const std::atomic<bool> &stop;
   uint32_t version = 0;
   uint16_t tx_seq = 0, rx_seq = 0xffff, next_port = 1;
   bool gone = false;
@@ -386,9 +385,9 @@ bool Phone::start() {
   put32(hello->data + MUX_HEADER + 8, 0);
   submit(hello, VERSION, 12);
   const double end = now() + HANDSHAKE_TIMEOUT;
-  while (version == 0 && !gone && !do_exit && now() < end) step();
+  while (version == 0 && !gone && !stop && now() < end) step();
   if (version == 0) {
-    if (!do_exit) lost("no answer");
+    if (!stop) lost("no answer");
     return false;
   }
 
@@ -407,15 +406,7 @@ bool Phone::start() {
 }
 
 void Phone::run() {
-  while (!gone && !do_exit) step();
-}
-
-bool iphone_plugged() {
-  std::error_code ec;
-  for (const auto &entry : std::filesystem::directory_iterator("/sys/bus/usb/devices", ec)) {
-    if (util::strip(util::read_file(entry.path().string() + "/idVendor")) == "05ac") return true;
-  }
-  return false;
+  while (!gone && !stop) step();
 }
 
 libusb_device_handle *open_iphone(libusb_context *context, std::string &problem) {
@@ -472,27 +463,6 @@ bool find_mux(libusb_device_handle *handle, Mux &mux, std::string &problem) {
   return err == 0;
 }
 
-// why it could not connect, or nothing
-std::string serve(uint16_t app_port) {
-  libusb_context *context = nullptr;
-  if (int err = libusb_init(&context); err != 0) return std::string("libusb: ") + libusb_error_name(err);
-
-  std::string problem;
-  if (libusb_device_handle *handle = open_iphone(context, problem); handle != nullptr) {
-    Mux mux;
-    if (find_mux(handle, mux, problem)) {
-      Phone phone(context, handle, mux, app_port);
-      if (phone.start()) {
-        LOGW("iphone link: connected, usb speed %d", libusb_get_device_speed(libusb_get_device(handle)));
-        phone.run();
-      }
-    }
-    libusb_close(handle);
-  }
-  libusb_exit(context);
-  return problem;
-}
-
 uint16_t app_port_from(const std::string &address) {
   const size_t colon = address.find(':');
   if (colon == std::string::npos) return DEFAULT_APP_PORT;
@@ -503,20 +473,27 @@ uint16_t app_port_from(const std::string &address) {
 
 }  // namespace
 
-int main() {
+std::string iphone_link(const std::atomic<bool> &stop) {
   if (util::set_realtime_priority(51) != 0 || util::set_core_affinity({5}) != 0) {
     LOGE("iphone link: no realtime priority: %s", strerror(errno));
   }
 
   const uint16_t app_port = app_port_from(Params().get("JetlinkAddress"));
-  std::string reported;
-  while (!do_exit) {
-    if (iphone_plugged()) {
-      const std::string problem = serve(app_port);
-      if (!problem.empty() && problem != reported) LOGW("iphone link: %s", problem.c_str());
-      reported = problem;
+  libusb_context *context = nullptr;
+  if (int err = libusb_init(&context); err != 0) return std::string("libusb: ") + libusb_error_name(err);
+
+  std::string problem;
+  if (libusb_device_handle *handle = open_iphone(context, problem); handle != nullptr) {
+    Mux mux;
+    if (find_mux(handle, mux, problem)) {
+      Phone phone(context, handle, mux, app_port, stop);
+      if (phone.start()) {
+        LOGW("iphone link: connected, usb speed %d", libusb_get_device_speed(libusb_get_device(handle)));
+        phone.run();
+      }
     }
-    if (!do_exit) util::sleep_for(1000);
+    libusb_close(handle);
   }
-  return 0;
+  libusb_exit(context);
+  return problem;
 }

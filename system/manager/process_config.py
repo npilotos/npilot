@@ -111,9 +111,7 @@ procs = [
   PythonProcess("npilot_sensord", "system.npilot.sensord", only_onroad, enabled=NPILOT),
   # always: the sidebar GPS metric shows the fix before driving (NPilotGnss keeps GPS on while connected)
   PythonProcess("npilot_gpsd", "system.npilot.gpsd", always_run, enabled=NPILOT),
-  PythonProcess("npilot_wired_link", "system.npilot.wired_link", wired_model, enabled=NPILOT),
-  NativeProcess("npilot_iphone_link", "system/npilot", ["./iphone_link"], and_(only_onroad, wired_model), enabled=NPILOT),
-  NativeProcess("npilot_mac_link", "system/npilot", ["./mac_link"], wired_model, enabled=NPILOT),
+  NativeProcess("npilot_wired_link", "system/npilot", ["./wired_link"], wired_model, enabled=NPILOT),
   # the UI exits to apply a language change and relies on the watchdog to come back (also on nPilotOS)
   NativeProcess("ui", "selfdrive/ui", ["./ui"], always_run, watchdog_max_dt=(5 if not PC or NPILOT else None)),
   PythonProcess("raylib_ui", "selfdrive.ui.ui", always_run, enabled=False, watchdog_max_dt=(5 if not PC else None)),

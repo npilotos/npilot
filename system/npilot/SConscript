@@ -1,4 +1,3 @@
 Import('env', 'common')
 
-for name in ('iphone_link', 'mac_link'):
-  env.Program(name, [f'{name}.cc'], LIBS=[common, 'usb-1.0', 'pthread'])
+env.Program('wired_link', ['wired_link.cc', 'mac_link.cc', 'iphone_link.cc'], LIBS=[common, 'usb-1.0', 'pthread'])
