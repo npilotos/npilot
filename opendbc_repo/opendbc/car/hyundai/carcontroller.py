@@ -158,6 +158,7 @@ class CarController(CarControllerBase):
     # Track when the following distance changed to time the ccNC cluster notification.
     self.ccnc_curvature_filter = FirstOrderFilter(0.0, 0.3, 5 * DT_CTRL)
     self.ccnc_curvature = 0
+    self.ccnc_dashed = None
     self.ccnc_distance_bars_last = None
     self.ccnc_distance_bar_frame = 0
 
@@ -403,10 +404,14 @@ class CarController(CarControllerBase):
     if ccnc:
       can_sends.extend(self.create_ccnc_msgs(set_speed_in_units, hud_control, CS, CC))
 
-    if CS.stock_0x161 is not None and not CS.ecan_fault and (CC.latActive or (CC.enabled and CS.out.standstill)):
+    # steering also pauses at a crawl, just before the car reports a standstill and after it moves off
+    lka_display = CC.latActive or (CC.enabled and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent)
+    if CS.stock_0x161 is not None and not CS.ecan_fault and lka_display:
       if not 11 <= CS.stock_0x161["ALERTS_1"] <= 26:
         can_sends.append(self.create_ccnc_lka_msg(CS, CC))
         CS.ecan_tx = True
+    elif not lka_display:
+      self.ccnc_dashed = None
 
     # keep the blinker on until the lane change is done, like the ADAS ECU does for its own lane changes
     CS.lca_blinker = self.CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING and not CS.ecan_fault and CC.latActive and CC.laneChanging and \
@@ -460,7 +465,8 @@ class CarController(CarControllerBase):
   def create_ccnc_lka_msg(self, CS, CC):
     # line type in BYTE5 of CAM_0x362: 0 dashed, left in bits 0-2 and right in bits 4-6
     lines = int(CS.lfa_block_msg["BYTE5"]) if self.CP.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT else 0x11
-    dashed = (not lines & 0x7, not lines & 0x70)
+    if self.ccnc_dashed is None or not CS.out.standstill:
+      self.ccnc_dashed = (not lines & 0x7, not lines & 0x70)
 
     curvature = np.clip(-CC.actuators.curvature * CCNC_CURVATURE_SCALE, -15, 15) if CS.out.vEgo >= CCNC_CURVATURE_MIN_SPEED else 0.0
     error = self.ccnc_curvature_filter.update(curvature) - self.ccnc_curvature
@@ -476,7 +482,7 @@ class CarController(CarControllerBase):
     lca_left = CC.leftBlinker and (CC.laneChanging or lca_available[0])
     lca_right = CC.rightBlinker and (CC.laneChanging or lca_available[1])
     blink_on = self.frame % CCNC_LCA_BLINK_FRAMES < CCNC_LCA_BLINK_ON_FRAMES
-    return hyundaicanfd.create_ccnc_lka_0x161(self.packer, self.CAN, CS.stock_0x161, dashed, self.ccnc_curvature, lca_available,
+    return hyundaicanfd.create_ccnc_lka_0x161(self.packer, self.CAN, CS.stock_0x161, self.ccnc_dashed, self.ccnc_curvature, lca_available,
                                               lca_left, lca_right, blink_on)
 
   def create_ccnc_msgs(self, set_speed_in_units, hud_control, CS, CC):

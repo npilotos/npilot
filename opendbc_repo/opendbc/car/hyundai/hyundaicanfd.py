@@ -387,7 +387,9 @@ def create_ccnc_lka_0x161(packer, CAN, msg_161, dashed, curvature, lca_available
   values = copy.copy(msg_161)
   values.update({
     "COUNTER": (msg_161["COUNTER"] + 2) % 256,  # the panda sends this right after the next stock message
+    "LKA_ICON": 1 if msg_161["LKA_ICON"] == 1 else 4,  # keep the orange fault icon
     "LFA_ICON": 2,
+    "ALERTS_2": 0 if msg_161["ALERTS_2"] == 1 else msg_161["ALERTS_2"],  # keep hands on the steering wheel
     "LANELINE_LEFT": left_line,
     "LANELINE_RIGHT": right_line,
     "CENTERLINE": 0 if changing else 1,

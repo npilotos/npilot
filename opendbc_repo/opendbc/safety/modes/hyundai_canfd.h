@@ -222,9 +222,13 @@ static void hyundai_canfd_repeat(CANPacket_t *tx, const CANPacket_t *rx, const u
 }
 
 static bool hyundai_canfd_tx_after_rx(CANPacket_t *tx, const CANPacket_t *rx) {
-  // LFA icon, lane lines and lane change display
-  static const uint8_t CLUSTER_MASK[32] = {[7] = 0x7EU, [8] = 0x03U, [10] = 0x0FU, [11] = 0x3CU, [12] = 0xF0U, [13] = 0x01U,
-                                           [15] = 0x3FU, [28] = 0xFFU, [29] = 0x0FU};
+  // LKA and LFA icons, lane lines and lane change display
+  static const uint8_t CLUSTER_MASK[32] = {[3] = 0xC0U, [4] = 0x01U, [7] = 0x7EU, [8] = 0x03U, [10] = 0x0FU, [11] = 0x3CU,
+                                           [12] = 0xF0U, [13] = 0x01U, [15] = 0x3FU, [28] = 0xFFU, [29] = 0x0FU};
+  // also the alert, only while it is the first hands on wheel one
+  static const uint8_t CLUSTER_HANDS_ON_MASK[32] = {[3] = 0xC0U, [4] = 0x01U, [7] = 0x7EU, [8] = 0x03U, [10] = 0x0FU, [11] = 0x3CU,
+                                                    [12] = 0xF0U, [13] = 0x01U, [15] = 0x3FU, [16] = 0xC0U, [17] = 0x07U,
+                                                    [28] = 0xFFU, [29] = 0x0FU};
   static const uint8_t BLINKER_MASK[32] = {[3] = 0x60U};
   static const uint8_t BUTTON_MASK[16] = {[10] = 0x07U};
   static const uint8_t DRIVER_BUTTON_MASK[16] = {0U};
@@ -232,7 +236,8 @@ static bool hyundai_canfd_tx_after_rx(CANPacket_t *tx, const CANPacket_t *rx) {
   bool ret = false;
   if (hyundai_canfd_lka_steering && hyundai_canfd_ccnc) {
     if (msg_matches(tx, 0x161U, 1U, 32U) && msg_matches(rx, 0x161U, 1U, 32U)) {
-      hyundai_canfd_repeat(tx, rx, CLUSTER_MASK);
+      const bool hands_on_alert = ((rx->data[16] & 0xC0U) == 0x40U) && ((rx->data[17] & 0x07U) == 0U);
+      hyundai_canfd_repeat(tx, rx, hands_on_alert ? CLUSTER_HANDS_ON_MASK : CLUSTER_MASK);
       ret = true;
     } else if (!hyundai_longitudinal && msg_matches(tx, 0x1EAU, 1U, 32U) && msg_matches(rx, 0x1EAU, 1U, 32U)) {
       hyundai_canfd_repeat(tx, rx, BLINKER_MASK);

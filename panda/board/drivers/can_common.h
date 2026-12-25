@@ -289,7 +289,9 @@ void can_send_held(const CANPacket_t *rx) {
   for (uint8_t i = 0U; i < CAN_HELD_MSGS; i++) {
     if (can_held[i].held && (current_hooks->tx_after_rx != NULL) && current_hooks->tx_after_rx(&can_held[i].msg, rx)) {
       can_held[i].held = false;
-      if (safety_get_ts_elapsed(microsecond_timer_get(), can_held[i].ts) < CAN_HELD_TIMEOUT_US) {
+      const bool recent = safety_get_ts_elapsed(microsecond_timer_get(), can_held[i].ts) < CAN_HELD_TIMEOUT_US;
+      // controls may have been disallowed since the host sent it
+      if (recent && (safety_tx_hook(&can_held[i].msg) != 0)) {
         can_set_checksum(&can_held[i].msg);
         can_send(&can_held[i].msg, can_held[i].msg.bus, true);
       }

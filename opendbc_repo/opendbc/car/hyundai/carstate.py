@@ -369,7 +369,7 @@ class CarState(CarStateBase):
     if self.lca_blinker or (self.lca_blinker_frames and any(cp.vl["ADRV_0x1ea"][s] for s in ("LCA_LEFT_BLINKER", "LCA_RIGHT_BLINKER"))):
       self.lca_blinker_frames = LCA_BLINKER_END_FRAMES
     elif self.lca_blinker_frames:
-      self.lca_blinker_frames -= 1
+      self.lca_blinker_frames = self.lca_blinker_frames - 1 if ret.leftBlinker or ret.rightBlinker else 0
     if self.lca_blinker_frames and not self.lca_blinker:
       ret.leftBlinker = ret.rightBlinker = False
     if self.CP.flags & HyundaiFlags.HAS_BSM:
