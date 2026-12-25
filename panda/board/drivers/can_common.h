@@ -235,9 +235,40 @@ bool can_check_checksum(CANPacket_t *packet) {
   return (calculate_checksum((uint8_t *) packet, CANPACKET_HEAD_SIZE + GET_LEN(packet)) == 0U);
 }
 
+// Messages from the host that are sent right after the next matching message from the car
+#define CAN_HELD_MSGS 3U
+#define CAN_HELD_TIMEOUT_US 100000U
+typedef struct {
+  CANPacket_t msg;
+  bool held;
+  uint32_t ts;
+} can_held_t;
+static can_held_t can_held[CAN_HELD_MSGS];
+
+static void can_hold(const CANPacket_t *msg) {
+  ENTER_CRITICAL();
+  uint8_t slot = 0U;
+  for (uint8_t i = 0U; i < CAN_HELD_MSGS; i++) {
+    if (!can_held[i].held) {
+      slot = i;
+    }
+  }
+  for (uint8_t i = 0U; i < CAN_HELD_MSGS; i++) {
+    if (can_held[i].held && (can_held[i].msg.addr == msg->addr)) {
+      slot = i;
+    }
+  }
+  can_held[slot].msg = *msg;
+  can_held[slot].ts = microsecond_timer_get();
+  can_held[slot].held = true;
+  EXIT_CRITICAL();
+}
+
 void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
   if (skip_tx_hook || safety_tx_hook(to_push) != 0) {
-    if (bus_number < PANDA_BUS_CNT) {
+    if (!skip_tx_hook && (current_hooks->tx_after_rx != NULL) && current_hooks->tx_after_rx(to_push, to_push)) {
+      can_hold(to_push);
+    } else if (bus_number < PANDA_BUS_CNT) {
       // add CAN packet to send queue
       tx_buffer_overflow += can_push(can_queues[bus_number], to_push) ? 0U : 1U;
       process_can(CAN_NUM_FROM_BUS_NUM(bus_number));
@@ -251,6 +282,22 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
     can_set_checksum(to_push);
     rx_buffer_overflow += can_push(&can_rx_q, to_push) ? 0U : 1U;
   }
+}
+
+void can_send_held(const CANPacket_t *rx) {
+  ENTER_CRITICAL();
+  for (uint8_t i = 0U; i < CAN_HELD_MSGS; i++) {
+    if (can_held[i].held && (current_hooks->tx_after_rx != NULL) && current_hooks->tx_after_rx(&can_held[i].msg, rx)) {
+      can_held[i].held = false;
+      const bool recent = safety_get_ts_elapsed(microsecond_timer_get(), can_held[i].ts) < CAN_HELD_TIMEOUT_US;
+      // controls may have been disallowed since the host sent it
+      if (recent && (safety_tx_hook(&can_held[i].msg) != 0)) {
+        can_set_checksum(&can_held[i].msg);
+        can_send(&can_held[i].msg, can_held[i].msg.bus, true);
+      }
+    }
+  }
+  EXIT_CRITICAL();
 }
 
 bool is_speed_valid(uint32_t speed, const uint32_t *all_speeds, uint8_t len) {

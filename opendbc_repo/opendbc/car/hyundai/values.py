@@ -163,6 +163,10 @@ class HyundaiExFlags(IntFlag):
   # Do not send CRUISE_BUTTONS_ALT (0x1aa) due to E-CAN bus-off events.
   CCNC_LKA_ALT_BUTTONS = 2 ** 6
   SCC_ON_BUS2 = 2 ** 7
+  # ccNC with LKA steering (HDA II): CCNC_0x161 from the ADAS ECU is on E-CAN
+  CCNC_LKA_STEERING = 2 ** 8
+  # cruise buttons are in LFA_BUTTON_ALT (0x10b), CRUISE_BUTTONS_ALT stays at 0
+  CANFD_BUTTONS_0x10B = 2 ** 9
 
 
 class Footnote(Enum):

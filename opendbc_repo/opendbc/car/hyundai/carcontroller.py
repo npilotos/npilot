@@ -36,6 +36,12 @@ MDPS_REARM_ON_START_CARS = {CAR.KIA_SELTOS}
 LEAD_HYSTERESIS_FRAMES = 50
 LEAD_FILTER_RC = 0.5
 
+CCNC_CURVATURE_SCALE = 2700.
+CCNC_CURVATURE_MIN_SPEED = 30 * CV.KPH_TO_MS
+CCNC_LCA_MIN_SPEED = 20 * CV.MPH_TO_MS
+CCNC_LCA_BLINK_FRAMES = 100
+CCNC_LCA_BLINK_ON_FRAMES = 40
+
 
 def hysteresis_update(current, new_value, counter):
   if new_value == current:
@@ -56,17 +62,12 @@ def lead_obj_gap(lead_distance):
   return 5
 
 
-def compute_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain):
+def compute_torque_reduction_gain(steering_torque, v_ego, lat_accel, lat_active, last_gain):
   # CAN-FD angle steering: how much the MDPS gives in to the driver, lower while the driver steers (from sunnypilot)
   if lat_active:
-    ceiling = np.interp(v_ego, [0.5, 1.5], [1.0, 0.85])
-    shelf = np.interp(v_ego, [2, 11], [0.45, 0.6])
-    floor = np.interp(v_ego, [2, 22], [0.1, 0.3])
-    bp1 = np.interp(v_ego, [2, 11], [75, 125])
-    bp2 = np.interp(v_ego, [2, 11], [125, 150])
-    bp3 = np.interp(v_ego, [2, 11], [175, 275])
-    bp4 = np.interp(v_ego, [2, 22], [400, 700])
-    target = np.interp(abs(steering_torque), [bp1, bp2, bp3, bp4], [ceiling, shelf, shelf, floor])
+    straight = np.interp(v_ego, [2, 8, 25], [0.85, 0.6, 0.7])
+    hands_off = np.interp(abs(lat_accel), [0.2, 0.8], [straight, 1.0])
+    target = np.interp(abs(steering_torque), [60, 200], [hands_off, 0.1])
   else:
     target = 0.0
   gain = rate_limit(target, last_gain, -0.014, 0.004)
@@ -155,6 +156,9 @@ class CarController(CarControllerBase):
     self.stock_accel_weight = 0.0
 
     # Track when the following distance changed to time the ccNC cluster notification.
+    self.ccnc_curvature_filter = FirstOrderFilter(0.0, 0.3, 5 * DT_CTRL)
+    self.ccnc_curvature = 0
+    self.ccnc_dashed = None
     self.ccnc_distance_bars_last = None
     self.ccnc_distance_bar_frame = 0
 
@@ -191,8 +195,8 @@ class CarController(CarControllerBase):
 
       apply_angle = apply_steer_angle_limits_vm(desired_angle, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
                                                 lat_active, self.params, self.VM)
-      angle_torque_gain = compute_torque_reduction_gain(CS.out.steeringTorque, CS.out.vEgoRaw, lat_active,
-                                                        self.angle_torque_gain_last)
+      angle_torque_gain = compute_torque_reduction_gain(CS.out.steeringTorque, CS.out.vEgoRaw, actuators.curvature * CS.out.vEgoRaw ** 2,
+                                                        lat_active, self.angle_torque_gain_last)
       apply_steer_req = lat_active and angle_torque_gain != 0
 
       self.apply_angle_last = apply_angle
@@ -400,6 +404,22 @@ class CarController(CarControllerBase):
     if ccnc:
       can_sends.extend(self.create_ccnc_msgs(set_speed_in_units, hud_control, CS, CC))
 
+    # steering also pauses at a crawl, just before the car reports a standstill and after it moves off
+    lka_display = CC.latActive or (CC.enabled and not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent)
+    if CS.stock_0x161 is not None and not CS.ecan_fault and lka_display:
+      if not 11 <= CS.stock_0x161["ALERTS_1"] <= 26:
+        can_sends.append(self.create_ccnc_lka_msg(CS, CC))
+        CS.ecan_tx = True
+    elif not lka_display:
+      self.ccnc_dashed = None
+
+    # keep the blinker on until the lane change is done, like the ADAS ECU does for its own lane changes
+    CS.lca_blinker = self.CP.exFlags & HyundaiExFlags.CCNC_LKA_STEERING and not CS.ecan_fault and CC.latActive and CC.laneChanging and \
+                     not (CS.out.rightBlinker if CC.leftBlinker else CS.out.leftBlinker)
+    if CS.lca_blinker and CS.stock_0x1ea_updated:
+      can_sends.append(hyundaicanfd.create_lca_blinker(self.packer, self.CAN, CC.leftBlinker, CC.rightBlinker))
+      CS.ecan_tx = True
+
     # blinkers
     if lka_steering and self.CP.flags & HyundaiFlags.ENABLE_BLINKERS:
       can_sends.extend(hyundaicanfd.create_spas_messages(self.packer, self.CAN, CC.leftBlinker, CC.rightBlinker))
@@ -441,6 +461,29 @@ class CarController(CarControllerBase):
             self.last_button_frame = self.frame
 
     return can_sends
+
+  def create_ccnc_lka_msg(self, CS, CC):
+    # line type in BYTE5 of CAM_0x362: 0 dashed, left in bits 0-2 and right in bits 4-6
+    lines = int(CS.lfa_block_msg["BYTE5"]) if self.CP.flags & HyundaiFlags.CANFD_LKA_STEERING_ALT else 0x11
+    if self.ccnc_dashed is None or not CS.out.standstill:
+      self.ccnc_dashed = (not lines & 0x7, not lines & 0x70)
+
+    curvature = np.clip(-CC.actuators.curvature * CCNC_CURVATURE_SCALE, -15, 15) if CS.out.vEgo >= CCNC_CURVATURE_MIN_SPEED else 0.0
+    error = self.ccnc_curvature_filter.update(curvature) - self.ccnc_curvature
+    if abs(error) > 0.7:
+      self.ccnc_curvature += 1 if error > 0 else -1
+
+    if CS.stock_0x161["HDA_ICON"] == 2 and CS.stock_0x161["LCA_LEFT_ICON"] == 2:
+      lca_available = [state != 3 for state in CS.stock_lca_states]
+    else:
+      lca_available = [CS.out.vEgo >= CCNC_LCA_MIN_SPEED] * 2
+    blindspots = (CS.out.leftBlindspot, CS.out.rightBlindspot)
+    lca_available = [a and not b for a, b in zip(lca_available, blindspots, strict=True)]
+    lca_left = CC.leftBlinker and (CC.laneChanging or lca_available[0])
+    lca_right = CC.rightBlinker and (CC.laneChanging or lca_available[1])
+    blink_on = self.frame % CCNC_LCA_BLINK_FRAMES < CCNC_LCA_BLINK_ON_FRAMES
+    return hyundaicanfd.create_ccnc_lka_0x161(self.packer, self.CAN, CS.stock_0x161, self.ccnc_dashed, self.ccnc_curvature, lca_available,
+                                              lca_left, lca_right, blink_on)
 
   def create_ccnc_msgs(self, set_speed_in_units, hud_control, CS, CC):
     # Adapted from sunnypilot's CcncCarController.update for ccNC clusters with LFA steering and camera SCC.
