@@ -709,6 +709,14 @@ CommunityPanel::CommunityPanel(SettingsWindow *parent) : ListWidget(parent) {
       "../assets/offroad/icon_road.png",
       true,
     },
+    {
+      "Autospeed",
+      tr("Autospeed"),
+      tr("Follows the driving model: stops at red lights, slows for the road and curves ahead. "
+         "Off keeps only lead following and the set speed."),
+      "../assets/offroad/icon_road.png",
+      false,
+    },
   });
   // LongitudinalPersonality (0 aggressive, 1 standard): npilot sets the following distance with the distance button
   // (leadDistanceBars), so the personality only sets the planner's jerk weight and upstream's accel boost (8ca7fef60).

@@ -277,6 +277,14 @@
         <translation>표준</translation>
     </message>
     <message>
+        <source>Autospeed</source>
+        <translation>오토스피드</translation>
+    </message>
+    <message>
+        <source>Follows the driving model: stops at red lights, slows for the road and curves ahead. Off keeps only lead following and the set speed.</source>
+        <translation>주행 모델을 따라 신호등에서 서고 앞 도로·곡선에 맞춰 감속해요. 끄면 앞차 따라가기와 설정 속도만 남아요.</translation>
+    </message>
+    <message>
         <source>%1 · auto-detected</source>
         <translation>%1 · 자동 인식</translation>
     </message>
