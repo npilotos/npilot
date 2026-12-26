@@ -1,0 +1,3 @@
+Import('env', 'common')
+
+env.Program('wired_link', ['wired_link.cc', 'mac_link.cc', 'iphone_link.cc'], LIBS=[common, 'usb-1.0', 'pthread'])

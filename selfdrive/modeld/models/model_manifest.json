@@ -1,0 +1,23 @@
+{
+  "openpilot_commit": "b3ab22efe1be5d6c0ad46503f0985b26f8b7a36f",
+  "tinygrad_commit": "9d0446a4ba8a532c8b674fb6ad795af015cd9dcf",
+  "device": "QCOM",
+  "camera": {
+    "width": 1928,
+    "height": 1208,
+    "stride": 2048,
+    "y_height": 1216,
+    "uv_height": 608
+  },
+  "source_url": "https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c",
+  "models": {
+    "driving_supercombo.onnx": {
+      "sha256": "586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c",
+      "model_commit": "64dce15d2592b306701995c1ab32ed09e2802be0"
+    },
+    "dmonitoring_model.onnx": {
+      "sha256": "dee5a294e8afaacc9295ac5d100e00733ecac278e79264b96331e40a3ede1b04",
+      "model_commit": "5ae0da0e465a21cb32b07eac0a987c24b2b7945e"
+    }
+  }
+}
