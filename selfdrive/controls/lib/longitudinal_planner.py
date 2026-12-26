@@ -4,6 +4,7 @@ import numpy as np
 import cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.ntune import ntune_scc_get
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -52,7 +53,16 @@ class LongitudinalPlanner:
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
+    # npilot: Autospeed option (Options panel). Off: no driving model candidate, the plan is the lead MPC and the set speed only
+    # (speed_controller then lowers the set speed for curves). Read once a second, unset reads as on (params_keys.h default).
+    self.params = Params()
+    self.autospeed = True
+    self.param_count = 0
+
   def update(self, sm):
+    if self.param_count % int(round(1. / self.dt)) == 0:
+      self.autospeed = self.params.get("Autospeed", return_default=True)
+    self.param_count += 1
     v_ego = sm['carState'].vEgo
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
@@ -126,8 +136,9 @@ class LongitudinalPlanner:
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
-                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
-                  (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
+    if self.autospeed:
+      candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)

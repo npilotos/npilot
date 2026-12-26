@@ -123,8 +123,9 @@ class SpeedController:
     return count
 
   def read_param(self):
-    # openpilot longitudinal slows for curves with the e2e plan (Autospeed)
-    self.slow_on_curves = not self.CP.openpilotLongitudinalControl
+    # openpilot longitudinal slows for curves with the e2e plan (Autospeed); with the Autospeed option off the set speed does it
+    self.autospeed = self.params.get("Autospeed", return_default=True)
+    self.slow_on_curves = not self.CP.openpilotLongitudinalControl or not self.autospeed
     self.sync_set_speed_while_gas_pressed = self.params.get_bool('SyncSetSpeedWhileGas')
 
     self.is_metric = self.params.get_bool('IsMetric')
@@ -348,6 +349,11 @@ class SpeedController:
 
     if self.ecan_spoof:
       self._check_ecan(sm)
+
+    # npilot: the Autospeed option can change while driving, plannerd reads it once a second too (card runs at 100 Hz)
+    if sm.frame % 100 == 0:
+      self.autospeed = self.params.get("Autospeed", return_default=True)
+      self.slow_on_curves = not self.CP.openpilotLongitudinalControl or not self.autospeed
 
     self.v_cruise_kph_last = self.v_cruise_kph
     v_cruise_kph = self.v_cruise_kph
