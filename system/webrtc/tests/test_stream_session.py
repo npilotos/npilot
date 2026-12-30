@@ -7,7 +7,7 @@ warnings.filterwarnings("ignore", category=RuntimeWarning) # TODO: remove this w
 
 from aiortc import RTCDataChannel
 from aiortc.mediastreams import VIDEO_CLOCK_RATE, VIDEO_TIME_BASE
-import capnp
+import fastcapnp as capnp
 import pyaudio
 from cereal import messaging, log
 

@@ -170,6 +170,7 @@ env = Environment(
 
   CPPPATH=cpppath + [
     "#",
+    "#fastcapnp/include",
     "#third_party/acados/include",
     "#third_party/acados/include/blasfeo/include",
     "#third_party/acados/include/hpipm/include",
@@ -322,8 +323,8 @@ SConscript(['msgq_repo/SConscript'], exports={'env': env_swaglog})
 
 SConscript(['cereal/SConscript'])
 
-Import('socketmaster', 'msgq')
-messaging = [socketmaster, msgq, 'capnp', 'kj',]
+Import('socketmaster', 'msgq', 'capnp')
+messaging = [socketmaster, msgq, capnp]
 Export('messaging')
 
 

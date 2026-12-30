@@ -1,4 +1,4 @@
-import capnp
+import fastcapnp as capnp
 import hypothesis.strategies as st
 from typing import Any
 from collections.abc import Callable

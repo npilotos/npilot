@@ -4,7 +4,7 @@ import numpy as np
 from collections import deque
 from typing import Any
 
-import capnp
+import fastcapnp as capnp
 from cereal import messaging, log, car
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params

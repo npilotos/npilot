@@ -4,11 +4,11 @@
 #include <cstdlib>
 #include <cstddef>
 #include <cstdint>
-#include <jpeglib.h>
 #include <vector>
 #include <memory>
 #include "cereal/messaging/messaging.h"
 #include "msgq/visionipc/visionbuf.h"
+#include <jpeglib.h>  // after messaging.h: it defines FAR
 
 class JpegEncoder {
 public:

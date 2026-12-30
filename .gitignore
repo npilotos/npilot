@@ -32,6 +32,7 @@ a.out
 *.os
 *.os-*
 *.so
+!fastcapnp/_core.*.so
 *.a
 *.clb
 *.class

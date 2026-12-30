@@ -6,7 +6,7 @@ from msgq import fake_event_handle, pub_sock, sub_sock, drain_sock_raw
 import msgq
 
 import os
-import capnp
+import fastcapnp as capnp
 import time
 
 from typing import Optional, List, Union, Dict

@@ -1,4 +1,4 @@
-import capnp
+import fastcapnp as capnp
 
 from typing import Dict
 from cereal import car
