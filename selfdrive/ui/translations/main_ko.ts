@@ -2126,8 +2126,8 @@ This may take up to a minute.</source>
         <translation>시작하는 중...</translation>
     </message>
     <message>
-        <source>INSTALL</source>
-        <translation>설치</translation>
+        <source>openpilot will disengage and restart. Update now?</source>
+        <translation>인게이지가 해제되고 재시작돼요. 지금 업데이트할까요?</translation>
     </message>
     <message>
         <source>Target Branch</source>

@@ -43,7 +43,7 @@ class UserRequest:
   NONE = 0
   CHECK = 1
   FETCH = 2
-  INSTALL = 3  # npilot: the Software panel's UPDATE (after CHECK): download, then reboot into it while the car is off
+  INSTALL = 3  # npilot: the Software panel's UPDATE (after CHECK): download, then reboot into it
 
 class WaitTimeHelper:
   def __init__(self, params: Params):
@@ -56,6 +56,7 @@ class WaitTimeHelper:
 
   def request(self, user_request: int) -> None:
     self.user_request = user_request
+    self.params.remove("UpdaterInstallRequested")
     self.ready_event.set()
     self.params.put("UpdaterState", "checking...")
 
@@ -460,6 +461,8 @@ def update_loop() -> None:
     update_failed_count = 0 # TODO: Load from param?
 
     # set initial state
+    if params.get_bool("UpdaterInstallRequested"):
+      wait_helper.request(UserRequest.INSTALL)
     wait_helper.set_idle()
 
     # Run the update loop
@@ -533,16 +536,22 @@ def update_loop() -> None:
         OVERLAY_INIT.unlink(missing_ok=True)
 
       try:
-        wait_helper.set_idle()
         update_successful = (update_failed_count == 0)
+        installing = request == UserRequest.INSTALL and update_successful
+        if not installing:
+          wait_helper.set_idle()
         updater.set_params(update_successful, update_failed_count, exception)
-        # npilot: install now (reboot, launch_chffrplus.sh swaps in the finalized update) when asked to and the car is off.
-        # With the car on (not engaged) the panel's button turns into INSTALL instead
-        if request == UserRequest.INSTALL and update_successful and updater.update_ready and not params.get_bool("IsOnroad"):
-          cloudlog.warning("update downloaded, rebooting to install it")
-          params.put_bool("DoReboot", True)
+        # npilot: install now (reboot, launch_chffrplus.sh swaps in the finalized update) when asked to and not engaged.
+        # UpdaterState stays busy until the reboot, which blocks engaging
+        if installing:
+          if updater.update_ready and not (params.get_bool("IsOnroad") and params.get_bool("IsEngaged")):
+            cloudlog.warning("update downloaded, rebooting to install it")
+            params.put_bool("DoReboot", True)
+          else:
+            wait_helper.set_idle()
       except Exception:
         cloudlog.exception("uncaught updated exception while setting params, shouldn't happen")
+        wait_helper.set_idle()
 
       # infrequent attempts if we successfully updated recently
       wait_helper.sleep(5*60 if update_failed_count > 0 else 1.5*60*60)

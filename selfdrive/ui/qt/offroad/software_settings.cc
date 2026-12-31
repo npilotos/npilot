@@ -30,20 +30,33 @@ SoftwarePanel::SoftwarePanel(QWidget* parent) : ListWidget(parent) {
   versionLbl = new LabelControl(tr("Current Version"), "");
   addItem(versionLbl);
 
-  // npilot: CHECK, then UPDATE once there is one: updated (UserRequest.INSTALL, SIGUSR2) downloads it and reboots into it while
-  // the car is off. With the car on (not engaged) a downloaded update waits and the button turns into INSTALL.
+  // npilot: CHECK, then UPDATE once there is one: updated (UserRequest.INSTALL, SIGUSR2) downloads it and reboots into it.
+  // While engaged it asks first, then an onroad cycle disengages and starts updated.
+  // UpdaterInstallRequested keeps the request while updated isn't running.
   updateBtn = new ButtonControl(tr("Update"), tr("CHECK"));
   updateBtn->makePrimary();
   connect(updateBtn, &ButtonControl::clicked, [=]() {
+    const bool update = updateBtn->text() == tr("UPDATE");
+    if (uiState()->engaged() &&
+        !ConfirmationDialog::confirm(tr("openpilot will disengage and restart. Update now?"), tr("Update"), this)) {
+      return;
+    }
     updateBtn->setEnabled(false);
-    if (updateBtn->text() == tr("INSTALL")) {
+    const bool failed = std::atoi(params.get("UpdateFailedCount").c_str()) > 0;
+    if (update && is_onroad && params.getBool("UpdateAvailable") && (failed || !params.getBool("UpdaterFetchAvailable"))) {
       params.putBool("DoReboot", true);
-    } else if (updateBtn->text() == tr("UPDATE")) {
-      updateBtn->setValue(tr("starting..."));
-      std::system("pkill -SIGUSR2 -f system.updated.updated");
-    } else {
-      updateBtn->setValue(tr("starting..."));
+      return;
+    }
+    updateBtn->setValue(tr("starting..."));
+    if (!update) {
       checkForUpdates();
+      return;
+    }
+    params.putBool("UpdaterInstallRequested", true);
+    if (uiState()->engaged()) {
+      params.putBool("OnroadCycleRequested", true);
+    } else {
+      std::system("pkill -SIGUSR2 -f system.updated.updated");
     }
   });
   addItem(updateBtn);
@@ -137,22 +150,23 @@ void SoftwarePanel::updateLabels() {
     return;
   }
 
-  // npilot: updater runs offroad, and onroad while not engaged (process_config not_engaged)
-  const bool blocked = is_onroad && engaged;
-  onroadLbl->setVisible(blocked);
-  updateBtn->setVisible(!blocked);
-
   // check, download and install
   QString updater_state = QString::fromStdString(params.get("UpdaterState"));
   bool failed = std::atoi(params.get("UpdateFailedCount").c_str()) > 0;
   const bool ready = params.getBool("UpdateAvailable");  // downloaded, installs on reboot
+
+  // npilot: updater runs offroad, and onroad while not engaged (process_config not_engaged)
+  const bool onroad_engaged = is_onroad && engaged;
+  const bool blocked = onroad_engaged && !ready && (failed || !params.getBool("UpdaterFetchAvailable"));
+  onroadLbl->setVisible(blocked);
+  updateBtn->setVisible(!blocked);
   if (updater_state != "idle") {
     updateBtn->setEnabled(false);
     updateBtn->setDescription(updater_state);
     updateBtn->setBadge("", "");
   } else {
     if (ready && is_onroad) {
-      updateBtn->setText(tr("INSTALL"));
+      updateBtn->setText(tr("UPDATE"));
       updateBtn->setDescription(QString::fromStdString(params.get("UpdaterNewDescription")));
       updateBtn->setBadge(tr("Ready"), "#f4c21b");
     } else if (failed) {
@@ -181,7 +195,7 @@ void SoftwarePanel::updateLabels() {
   }
   const QString target_branch = QString::fromStdString(params.get("UpdaterTargetBranch"));
   targetBranchBtn->setText(target_branch.isEmpty() ? tr("SELECT") : target_branch);
-  targetBranchBtn->setEnabled(!blocked);
+  targetBranchBtn->setEnabled(!onroad_engaged);
 
   const QStringList parts = QString::fromStdString(params.get("UpdaterCurrentDescription")).split(" / ");
   if (parts.size() >= 4) {
