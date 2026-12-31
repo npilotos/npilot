@@ -149,11 +149,13 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
       // eof packet, we exit
       if (flags & V4L2_QCOM_BUF_FLAG_EOS) {
         exit = true;
+        while (!e->extras.empty()) e->extras.pop();
       } else if (flags & V4L2_QCOM_BUF_FLAG_CODECCONFIG) {
         // save header
         header = kj::heapArray<capnp::byte>(buf, bytesused);
       } else {
         VisionIpcBufExtra extra = e->extras.pop();
+        while ((int64_t)(extra.timestamp_eof/1000) < ts && !e->extras.empty()) extra = e->extras.pop();
         assert(extra.timestamp_eof/1000 == ts); // stay in sync
         frame_id = extra.frame_id;
         ++idx;
