@@ -120,6 +120,7 @@ Phone::~Phone() {
     if (!gone && !s.closed) sendTcp(port, s, RST);
     close(s.sock);
   }
+  streams.clear();
   if (server >= 0) close(server);
 
   const double end = now() + STALL_TIMEOUT;
