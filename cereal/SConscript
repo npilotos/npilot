@@ -1,0 +1,26 @@
+Import('env', 'common', 'msgq')
+
+cereal_dir = Dir('.')
+gen_dir = Dir('gen')
+
+# Build cereal
+schema_files = ['log.capnp', 'legacy.capnp', 'custom.capnp']
+car_capnp = '#opendbc_repo/opendbc/car/car.capnp'
+all_output = schema_files + ['car.capnp']
+gen = env.Command([f'gen/cpp/{s}.c++' for s in all_output] + [f'gen/cpp/{s}.h' for s in all_output],
+                  schema_files + [car_capnp],
+                  f"python3 -m fastcapnp.capnpc -I opendbc_repo/opendbc/car -o {gen_dir.path}/cpp $SOURCES")
+env.Depends(gen, Glob('#fastcapnp/*.*') + Glob('#fastcapnp/lib/*.py'))
+env.Depends(gen, '#opendbc_repo/opendbc/car/include/c++.capnp')
+
+capnp = env.Library('gen/capnp', [env.Object(f'gen/{s}.o', f'#fastcapnp/src/{s}') for s in ['lite.c++', 'dynamic.c++']])
+
+cereal = env.Library('cereal', [f'gen/cpp/{s}.c++' for s in all_output])
+
+# Build messaging
+services_h = env.Command(['services.h'], ['services.py'], 'python3 ' + cereal_dir.path + '/services.py > $TARGET')
+env.Program('messaging/bridge', ['messaging/bridge.cc', 'messaging/msgq_to_zmq.cc'], LIBS=[msgq, common, 'pthread'])
+
+socketmaster = env.Library('socketmaster', ['messaging/socketmaster.cc'])
+
+Export('cereal', 'socketmaster', 'capnp')
