@@ -84,7 +84,10 @@ def main(demo=False):
   model.warmup()
   params = Params()
   if remote_address := params.get("JetlinkAddress"):
-    model.remote = RemoteModel(remote_address, model.input_shapes, model.output_slices, lambda status: params.put("JetlinkStatus", status))
+    def report(status, device):
+      params.put("JetlinkDevice", device)
+      params.put("JetlinkStatus", status)
+    model.remote = RemoteModel(remote_address, model.input_shapes, model.output_slices, report)
   # nothing can be in control in the onroad test: controlsd does not run
   onroad_test = params.get_bool("NpilotOnroadTest")
 

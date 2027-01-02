@@ -880,7 +880,8 @@ void JetlinkPanel::refresh() {
   const std::string state = params.get("JetlinkStatus");
   server->setValue(address.isEmpty() ? tr("Off") : address.toLower() == "auto" ? tr("Automatic (USB or Ethernet)") : address);
   hub->refresh(uiState()->scene.pandaType != cereal::PandaState::PandaType::UNKNOWN,
-               uiState()->scene.started && (state == "running" || state == "ready"));
+               uiState()->scene.started && (state == "running" || state == "ready"),
+               QString::fromStdString(params.get("JetlinkDevice")));
 }
 
 void JetlinkPanel::selectServer() {

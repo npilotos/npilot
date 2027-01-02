@@ -34,22 +34,38 @@ bool hubConnected() {
   return false;
 }
 
-bool iphoneConnected() {
+// An iPhone, or an Android phone with USB debugging on; empty without one
+QString connectedPhone() {
   const QString root = "/sys/bus/usb/devices/";
   for (const QString &name : QDir(root).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
-    if (readFile(root + name + "/idVendor") == "05ac" && readFile(root + name + "/idProduct").startsWith("12a")) return true;
+    const QString path = root + name;
+    if (readFile(path + "/idVendor") == "05ac" && readFile(path + "/idProduct").startsWith("12a")) {
+      return readFile(path + "/product") == "iPad" ? "iPad" : "iPhone";
+    }
+    if (readFile(path + "/bInterfaceClass") == "ff" && readFile(path + "/bInterfaceSubClass") == "42" &&
+        readFile(path + "/bInterfaceProtocol") == "01") return "Android";
   }
-  return false;
+  return "";
 }
 
-// The kernel calls an Ethernet adapter eth, and a computer on a USB cable usb
-bool networkConnected(const QString &kind) {
+// The kernel calls an Ethernet adapter eth, and a computer on a USB cable usb; empty without one
+QString connectedNetwork(const QString &kind) {
   const QRegularExpression wired("^" + kind + "\\d+$");
   const QString root = "/sys/class/net/";
   for (const QString &name : QDir(root).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot)) {
-    if (wired.match(name).hasMatch() && readFile(root + name + "/carrier") == "1") return true;
+    if (wired.match(name).hasMatch() && readFile(root + name + "/carrier") == "1") return name;
   }
-  return false;
+  return "";
+}
+
+// The computer a processor is in; empty for a phone's. An iPad may have a Mac's processor.
+QString computerWith(const QString &processor, const QString &phone) {
+  if (processor.contains("Orin") || processor.contains("Jetson")) return "Jetson";
+  if (processor.contains("Apple_M") && phone != "iPad") return "Mac";
+  for (const char *maker : {"NVIDIA", "AMD", "Intel"}) {
+    if (processor.contains(maker)) return "PC";
+  }
+  return "";
 }
 
 QPen roundPen(const QColor &color, qreal width) {
@@ -214,26 +230,41 @@ void drawLan(QPainter &p, const QColor &color) {
 
 }  // namespace
 
-JetlinkCable jetlinkCable() {
-  if (iphoneConnected()) return JetlinkCable::Usb;
-  if (networkConnected("eth")) return JetlinkCable::Ethernet;
-  return networkConnected("usb") ? JetlinkCable::Usb : JetlinkCable::None;
+JetlinkCable jetlinkCable(const QString &processor) {
+  const QString phone = connectedPhone();
+  if (!phone.isEmpty() && computerWith(processor, phone).isEmpty()) return JetlinkCable::Usb;
+  if (!connectedNetwork("eth").isEmpty()) return JetlinkCable::Ethernet;
+  return !connectedNetwork("usb").isEmpty() ? JetlinkCable::Usb : JetlinkCable::None;
+}
+
+QString jetlinkDevice(const QString &processor) {
+  const QString phone = connectedPhone(), computer = computerWith(processor, phone);
+  if (!computer.isEmpty()) return computer;
+  if (!phone.isEmpty()) return phone;
+  if (connectedNetwork("eth").isEmpty()) {
+    const QString network = connectedNetwork("usb");
+    if (network == "usb9") return "Mac";  // system/npilot/mac_link.cc
+    if (!network.isEmpty() && readFile("/sys/class/net/" + network + "/device/../idVendor") == "0955") return "Jetson";
+  }
+  return "";
 }
 
 JetlinkHub::JetlinkHub(QWidget *parent) : QWidget(parent) {
   setFixedHeight(TOP_MARGIN + DRAWING_HEIGHT);
 }
 
-void JetlinkHub::refresh(bool panda_connected, bool model_connected) {
+void JetlinkHub::refresh(bool panda_connected, bool model_connected, const QString &processor) {
   const QString power = "/sys/class/power_supply/";
   Links now = {};
   now.hub = hubConnected();
   now.charger = now.hub && (readFile(power + "ac/online") == "1" || readFile(power + "usb/online") == "1");
   now.panda = panda_connected;
-  const JetlinkCable inference = jetlinkCable();
+  const QString connected_processor = model_connected ? processor : "";
+  const JetlinkCable inference = jetlinkCable(connected_processor);
   now.lan = inference == JetlinkCable::Ethernet;
   now.usb = inference == JetlinkCable::Usb;
   now.model = (now.lan || now.usb) && model_connected;
+  if (now.lan || now.usb) now.device = jetlinkDevice(connected_processor);
   if (now == links) return;
   links = now;
   update();
@@ -252,7 +283,7 @@ void JetlinkHub::paintEvent(QPaintEvent *event) {
   const Device devices[] = {
     {tr("Car charger"), tr("USB-C cable"), "PD", YELLOW, links.charger, 1010, 665, 215, drawCharger, drawUsbC},
     {tr("Panda"), tr("USB A-A cable"), "USB-A", BLUE, links.panda, 1250, 1092, 272, drawPanda, drawUsbA},
-    {tr("Inference device"), links.lan ? tr("Ethernet cable") : tr("USB cable"), links.lan ? "LAN" : "USB", GREEN,
+    {links.device.isEmpty() ? tr("Inference device") : links.device, links.lan ? tr("Ethernet cable") : tr("USB cable"), links.lan ? "LAN" : "USB", GREEN,
      links.lan || links.usb, 1490, 1580, 196, drawChip, links.lan ? drawLan : drawUsbA},
   };
   const QString on = tr("connected"), off = tr("not connected");

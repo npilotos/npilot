@@ -37,7 +37,7 @@ CONNECT_TIMEOUT = 3.0
 KEEPALIVE = {socket.TCP_KEEPIDLE: 3, socket.TCP_KEEPINTVL: 1, socket.TCP_KEEPCNT: 4}
 LOCAL_ONLY_OUTPUTS = {'hidden_state', 'pad'}
 AUTO_ADDRESS = 'auto'
-IPHONE_ADDRESS = ('127.0.0.1', 5598)  # system/npilot/iphone_link.cc, while an iPhone is on a USB cable
+PHONE_ADDRESS = ('127.0.0.1', 5598)  # system/npilot/{iphone,android}_link.cc, while a phone is on a USB cable
 WIRED_INTERFACE = re.compile(r'(eth|usb)\d+')
 WIRED_RULE_PRIORITY = '9000'  # ahead of Android's own rules
 
@@ -46,7 +46,7 @@ class UnsupportedModel(Exception):
   pass
 
 
-class IphoneTransport(TcpTransport):
+class PhoneTransport(TcpTransport):
   def link_info(self) -> dict:
     return {'kind': 'cable'}
 
@@ -97,7 +97,7 @@ class RemoteModel:
   def __init__(self, address: str, input_shapes: dict, output_slices: dict, report=None):
     self.host, self.port = parse_address(address) or (None, None)
     self.input_shapes, self.output_slices = input_shapes, output_slices
-    self.report = report or (lambda status: None)
+    self.report = report or (lambda status, device: None)
     self.active = False
     self.history_valid = False
     # set by the link thread while it is None, taken away by the frame thread only
@@ -106,13 +106,14 @@ class RemoteModel:
     self.failures = 0
     self.active_since = 0.0
     self.status = ''
+    self.device = ''  # what the server calls its processor
     self.sent: tuple | None = None
     self.frame_id = 0
     self.reset_counters()
     self.wake = threading.Event()
     if self.host is None:
       cloudlog.error(f"remote model: invalid address {address!r}")
-      self.report('invalid address')
+      self.report('invalid address', '')
       return
     threading.Thread(target=self.link_loop, daemon=True).start()
 
@@ -136,7 +137,7 @@ class RemoteModel:
           cloudlog.warning(f"remote model: {self.host}:{self.port}: {e}")
       status = ('running' if self.active else 'ready') if self.link is not None else self.status
       if status != reported:
-        self.report(status)
+        self.report(status, self.device)
         reported = status
       self.wake.wait(1.0)
       self.wake.clear()
@@ -144,7 +145,7 @@ class RemoteModel:
   def connect(self) -> tuple:
     if self.host.lower() == AUTO_ADDRESS:
       try:
-        return self.open(*IPHONE_ADDRESS, transport=IphoneTransport)
+        return self.open(*PHONE_ADDRESS, transport=PhoneTransport)
       except EngineMissing:
         raise
       except OSError:
@@ -164,6 +165,7 @@ class RemoteModel:
       for option, value in KEEPALIVE.items():
         client.t.sock.setsockopt(socket.IPPROTO_TCP, option, value)
       hello = client.hello()
+      self.device = str(hello.get('device') or '')
       # the server's choice of model, or without one the model it has loaded
       pick = hello.get('pick') or {}
       sha256, nbytes = (pick['sha256'], pick.get('nbytes') or 0) if pick.get('sha256') else (hello.get('loaded'), 0)

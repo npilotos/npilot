@@ -6,7 +6,8 @@
 //
 // Over USB a Jetson does give an address, which Android takes. When no gateway comes with it, the other end is looked for.
 //
-// A Mac and an iPhone on a USB cable need their traffic carried, each in a thread that lasts as long as the device is there.
+// A Mac, an iPhone and an Android phone on a USB cable need their traffic carried, each in a thread that lasts as long as the
+// device is there.
 // Otherwise there is one thread, which sleeps until the kernel tells of a change. It runs as the npilot user; the steps that
 // need root run in a short child.
 
@@ -498,7 +499,7 @@ double Carrier::update(bool wanted) {
 }
 
 struct Plugged {
-  bool mac = false, iphone = false;
+  bool mac = false, iphone = false, android = false;
 };
 
 Plugged plugged_devices() {
@@ -507,6 +508,9 @@ Plugged plugged_devices() {
   std::filesystem::directory_iterator it("/sys/bus/usb/devices", ec), last;
   for (; !ec && it != last; it.increment(ec)) {
     const std::string path = it->path().string();
+    out.android |= util::strip(util::read_file(path + "/bInterfaceClass")) == "ff" &&
+                   util::strip(util::read_file(path + "/bInterfaceSubClass")) == "42" &&
+                   util::strip(util::read_file(path + "/bInterfaceProtocol")) == "01";
     if (util::strip(util::read_file(path + "/idVendor")) != "05ac") continue;
     (util::read_file(path + "/idProduct").rfind("12a", 0) == 0 ? out.iphone : out.mac) = true;
   }
@@ -558,13 +562,14 @@ void run() {
 
   Params params;
   Address address;
-  Carrier mac("mac_link", mac_link, wake), iphone("iphone_link", iphone_link, wake);
+  Carrier mac("mac_link", mac_link, wake), iphone("iphone_link", iphone_link, wake), android("android_link", android_link, wake);
   Plugged plugged = plugged_devices();
   double address_at = 0;
   while (!do_exit) {
     double at = NEVER;
     if (now() >= address_at) address_at = address.update();
-    at = std::min({at, address_at, mac.update(plugged.mac), iphone.update(plugged.iphone && params.getBool("IsOnroad"))});
+    at = std::min({at, address_at, mac.update(plugged.mac), iphone.update(plugged.iphone && params.getBool("IsOnroad")),
+                   android.update(plugged.android)});
     if (plugged.iphone || network < 0 || devices < 0) at = std::min(at, now() + RETRY);
 
     pollfd fds[] = {{network, POLLIN, 0}, {devices, POLLIN, 0}, {wake, POLLIN, 0}, {address.server, POLLIN, 0}};

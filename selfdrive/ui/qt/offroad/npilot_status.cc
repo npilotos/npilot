@@ -227,7 +227,8 @@ void NpilotStatusWidget::readExternalModel() {
   if (cable == JetlinkCable::None) {
     setRow(external_model, Warning, tr("Not connected"));
   } else {
-    setRow(external_model, Standby, tr("Standby (%1) · when driving").arg(cable == JetlinkCable::Usb ? "USB" : tr("Ethernet")));
+    const QString kind = jetlinkDevice();
+    setRow(external_model, Standby, tr("Standby (%1) · when driving").arg(!kind.isEmpty() ? kind : cable == JetlinkCable::Usb ? "USB" : tr("Ethernet")));
   }
 }
 
