@@ -7,6 +7,7 @@ answer is missing.
 import json
 import math
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -32,6 +33,8 @@ RETRY_DELAY = 5.0
 RETRY_DELAY_MAX = 60.0
 STABLE_SECONDS = 60.0
 CONNECT_TIMEOUT = 3.0
+# loading a model can take minutes without a word from the server, so the kernel tells when it is gone
+KEEPALIVE = {socket.TCP_KEEPIDLE: 3, socket.TCP_KEEPINTVL: 1, socket.TCP_KEEPCNT: 4}
 LOCAL_ONLY_OUTPUTS = {'hidden_state', 'pad'}
 AUTO_ADDRESS = 'auto'
 IPHONE_ADDRESS = ('127.0.0.1', 5598)  # system/npilot/iphone_link.cc, while an iPhone is on a USB cable
@@ -158,6 +161,8 @@ class RemoteModel:
   def open(self, host: str, port: int, transport=TcpTransport) -> tuple:
     client = JetlinkClient(transport.connect(host, port, timeout=CONNECT_TIMEOUT), name='modeld')
     try:
+      for option, value in KEEPALIVE.items():
+        client.t.sock.setsockopt(socket.IPPROTO_TCP, option, value)
       hello = client.hello()
       # the server's choice of model, or without one the model it has loaded
       pick = hello.get('pick') or {}
