@@ -38,6 +38,11 @@ class S20(Pc):
   def get_serial(self):
     return android_output("/system/bin/getprop", "ro.serialno").strip() or super().get_serial()
 
+  def get_default_language(self):
+    locale = android_output("/system/bin/getprop", "persist.sys.locale").strip() or \
+             android_output("/system/bin/getprop", "ro.product.locale").strip()
+    return "main_ko" if locale.startswith("ko") else None
+
   # /system/bin/reboot sets sys.powerctl like `adb reboot`, and init shuts
   # Android down in order. (svc power needs Android's environment, which sudo drops.)
   def reboot(self, reason=None):

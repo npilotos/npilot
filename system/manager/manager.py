@@ -37,6 +37,9 @@ def manager_init() -> None:
   if params.get_bool("RecordFrontLock"):
     params.put_bool("RecordFront", True)
 
+  if params.get("LanguageSetting") is None and (language := HARDWARE.get_default_language()):
+    params.put("LanguageSetting", language)
+
   # set unset params to their default value
   for k in params.all_keys():
     default_value = params.get_default_value(k)

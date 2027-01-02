@@ -195,6 +195,9 @@ class HardwareBase(ABC):
   def get_modem_version(self):
     return None
 
+  def get_default_language(self):
+    return None
+
   @abstractmethod
   def get_modem_temperatures(self):
     pass
